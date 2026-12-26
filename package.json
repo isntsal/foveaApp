@@ -1,0 +1,26 @@
+{
+  "name": "fovea-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "pixi.js": "^8.24.0",
+    "rbush": "^4.0.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/rbush": "^4.0.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.6"
+  }
+}

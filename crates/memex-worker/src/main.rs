@@ -1,0 +1,255 @@
+use anyhow::Result;
+use clap::Parser;
+use core_indexer::{extract_pdf_pages, generate_thumbnails};
+use core_inference::{OcrEngine, SiglipTextEncoder, SiglipVisionEncoder, quantize_i8};
+use memex_types::{IndexedUnitData, WorkerRequest, WorkerResponse};
+use pdfium_render::prelude::Pdfium;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Parser)]
+#[command(name = "memex-worker", about = "Disposable Memex inference & PDFium worker")]
+struct Args {
+    #[arg(long)]
+    models_dir: PathBuf,
+    #[arg(long)]
+    pdfium_dll: PathBuf,
+    #[arg(long, default_value_t = 60)]
+    idle_timeout_secs: u64,
+    #[arg(long, default_value = "cpu")]
+    ocr_device: String,
+    #[arg(long)]
+    text_model: Option<PathBuf>,
+    #[arg(long)]
+    tokenizer: Option<PathBuf>,
+    #[arg(long)]
+    vision_model: Option<PathBuf>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+struct WorkerState {
+    args: Args,
+    text: Option<SiglipTextEncoder>,
+    vision: Option<SiglipVisionEncoder>,
+    ocr: Option<OcrEngine>,
+    pdfium: Option<Pdfium>,
+}
+
+impl WorkerState {
+    fn new(args: Args) -> Self {
+        Self {
+            args,
+            text: None,
+            vision: None,
+            ocr: None,
+            pdfium: None,
+        }
+    }
+
+    fn ensure_text(&mut self) -> Result<&mut SiglipTextEncoder> {
+        if self.text.is_none() {
+            let model = self
+                .args
+                .text_model
+                .clone()
+                .unwrap_or_else(|| self.args.models_dir.join("text_model_int8.onnx"));
+            let tok = self
+                .args
+                .tokenizer
+                .clone()
+                .unwrap_or_else(|| self.args.models_dir.join("tokenizer.json"));
+            self.text = Some(SiglipTextEncoder::load(&model, &tok, 4)?);
+        }
+        Ok(self.text.as_mut().unwrap())
+    }
+
+    fn ensure_vision(&mut self) -> Result<&mut SiglipVisionEncoder> {
+        if self.vision.is_none() {
+            let model = self
+                .args
+                .vision_model
+                .clone()
+                .unwrap_or_else(|| self.args.models_dir.join("vision_model_fp16.onnx"));
+            self.vision = Some(SiglipVisionEncoder::load(&model)?);
+        }
+        Ok(self.vision.as_mut().unwrap())
+    }
+
+    fn ensure_ocr(&mut self) -> Result<&OcrEngine> {
+        if self.ocr.is_none() {
+            let det = self.args.models_dir.join("pp-ocrv5_mobile_det.onnx");
+            let rec = self.args.models_dir.join("latin_pp-ocrv5_mobile_rec.onnx");
+            let dict = self.args.models_dir.join("ppocrv5_latin_dict.txt");
+            let engine = if self.args.ocr_device.eq_ignore_ascii_case("dml") {
+                OcrEngine::load(&det, &rec, &dict)?
+            } else {
+                OcrEngine::load_cpu(&det, &rec, &dict, 4)?
+            };
+            self.ocr = Some(engine);
+        }
+        Ok(self.ocr.as_ref().unwrap())
+    }
+
+    fn ensure_pdfium(&mut self) -> Result<&Pdfium> {
+        if self.pdfium.is_none() {
+            let bindings = Pdfium::bind_to_library(&self.args.pdfium_dll)?;
+            self.pdfium = Some(Pdfium::new(bindings));
+        }
+        Ok(self.pdfium.as_ref().unwrap())
+    }
+
+    fn handle(&mut self, req: WorkerRequest) -> Result<(WorkerResponse, bool)> {
+        match req {
+            WorkerRequest::EmbedText { query } => {
+                let enc = self.ensure_text()?;
+                let f32_vec = enc.encode(&query)?;
+                let i8_vec = quantize_i8(&f32_vec);
+                Ok((
+                    WorkerResponse::TextEmbedding {
+                        vec_int8: i8_vec.to_vec(),
+                        vec_f32: f32_vec.to_vec(),
+                    },
+                    false,
+                ))
+            }
+            WorkerRequest::EmbedImage { path } => {
+                let img = image::open(Path::new(&path))?;
+                let vec_f32 = self.ensure_vision()?.encode_image(&img)?;
+                let vec_i8 = quantize_i8(&vec_f32).to_vec();
+                Ok((WorkerResponse::ImageEmbedding { vec_int8: vec_i8 }, false))
+            }
+            WorkerRequest::IndexImage {
+                path,
+                cache_dir,
+                thumb_key,
+            } => {
+                let img = image::open(Path::new(&path))?;
+                let width = img.width();
+                let height = img.height();
+                let dominant_rgb = generate_thumbnails(&img, Path::new(&cache_dir), &thumb_key)?;
+                let vec_f32 = self.ensure_vision()?.encode_image(&img)?;
+                let vec_i8 = quantize_i8(&vec_f32).to_vec();
+                let rgb = img.to_rgb8();
+                let extracted_text = self.ensure_ocr()?.recognize_image(&rgb)?;
+                Ok((
+                    WorkerResponse::ImageIndexed {
+                        width,
+                        height,
+                        dominant_rgb,
+                        extracted_text,
+                        vec_int8: vec_i8,
+                    },
+                    false,
+                ))
+            }
+            WorkerRequest::IndexPdf {
+                path,
+                cache_dir,
+                blake3_hex,
+            } => {
+                let pages = extract_pdf_pages(self.ensure_pdfium()?, Path::new(&path))?;
+                let page_count = pages.len() as u32;
+                let mut dominant_rgb: Option<u32> = None;
+                let mut units = Vec::with_capacity(pages.len());
+
+                for page in pages {
+                    let (thumb_key, vec_int8) = if let Some(img) = page.rendered {
+                        let key = format!("{blake3_hex}_p{}", page.page_index);
+                        let dom = generate_thumbnails(&img, Path::new(&cache_dir), &key)?;
+                        if dominant_rgb.is_none() {
+                            dominant_rgb = Some(dom);
+                        }
+                        let vec_f32 = self.ensure_vision()?.encode_image(&img)?;
+                        (Some(key), Some(quantize_i8(&vec_f32).to_vec()))
+                    } else {
+                        (None, None)
+                    };
+                    units.push(IndexedUnitData {
+                        unit_index: page.page_index as i32,
+                        extracted_text: page.text,
+                        thumb_key,
+                        vec_int8,
+                    });
+                }
+                Ok((
+                    WorkerResponse::PdfIndexed {
+                        page_count,
+                        dominant_rgb,
+                        units,
+                    },
+                    false,
+                ))
+            }
+            WorkerRequest::Shutdown => Ok((WorkerResponse::Ack, true)),
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let timeout = args.idle_timeout_secs;
+    let last_active = Arc::new(AtomicU64::new(now_secs()));
+
+    if timeout > 0 {
+        let watcher_ts = Arc::clone(&last_active);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let elapsed = now_secs().saturating_sub(watcher_ts.load(Ordering::Relaxed));
+                if elapsed >= timeout {
+                    // Process exit lets the Windows kernel reclaim 100% of DirectML & PDFium memory.
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+
+    let mut state = WorkerState::new(args);
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    for line_res in stdin.lock().lines() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        last_active.store(now_secs(), Ordering::Relaxed);
+
+        let (resp, should_exit) = match serde_json::from_str::<WorkerRequest>(trimmed) {
+            Ok(req) => match state.handle(req) {
+                Ok(pair) => pair,
+                Err(e) => (
+                    WorkerResponse::Error {
+                        message: e.to_string(),
+                    },
+                    false,
+                ),
+            },
+            Err(e) => (
+                WorkerResponse::Error {
+                    message: format!("invalid request JSON: {e}"),
+                },
+                false,
+            ),
+        };
+
+        last_active.store(now_secs(), Ordering::Relaxed);
+        writeln!(out, "{}", serde_json::to_string(&resp)?)?;
+        out.flush()?;
+
+        if should_exit {
+            break;
+        }
+    }
+    Ok(())
+}

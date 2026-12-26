@@ -1,0 +1,38 @@
+pub mod model_manager;
+pub mod ntfs;
+pub mod pdf;
+pub mod pipeline;
+pub mod thumbs;
+pub mod watcher;
+pub mod worker_client;
+
+pub use model_manager::{
+    DEFAULT_MANIFEST_URL, check_local_models, download_manifest_resumable, fetch_manifest,
+    resolve_vision_model_path, sha256_file,
+};
+pub use ntfs::{FileIdentity, classify_kind, open_shared_readonly, read_file_identity_with_retry};
+pub use pdf::{ExtractedPdfPage, extract_pdf_pages};
+pub use pipeline::{DrainStats, drain_pending_jobs};
+pub use thumbs::{compute_dominant_rgb, generate_thumbnails};
+pub use watcher::{TOMBSTONE_WINDOW_MS, reconcile_directory_diff, start_watcher};
+pub use worker_client::{OcrDevice, WorkerClient, WorkerConfig};
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum IndexerError {
+    #[error("DB error: {0}")]
+    Db(#[from] core_db::DbError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Image error: {0}")]
+    Image(#[from] image::ImageError),
+    #[error("WebP encode error: {0}")]
+    Webp(String),
+    #[error("PDFium error: {0}")]
+    Pdf(String),
+    #[error("Watcher error: {0}")]
+    Watch(String),
+    #[error("Worker error: {0}")]
+    Worker(String),
+}

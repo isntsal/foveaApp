@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capability for Fovea Spotlight and Canvas windows","local":true,"windows":["spotlight","canvas"],"permissions":["core:default","dialog:allow-open","opener:default"]}}

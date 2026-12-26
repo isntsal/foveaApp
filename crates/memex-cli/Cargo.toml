@@ -1,0 +1,21 @@
+[package]
+name = "memex-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "memex-cli"
+path = "src/main.rs"
+
+[dependencies]
+memex-types.workspace = true
+core-db.workspace = true
+core-inference.workspace = true
+core-indexer.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"

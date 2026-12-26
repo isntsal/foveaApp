@@ -1,0 +1,26 @@
+[package]
+name = "core-indexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memex-types.workspace = true
+core-db.workspace = true
+blake3.workspace = true
+image.workspace = true
+webp.workspace = true
+pdfium-render.workspace = true
+notify.workspace = true
+notify-debouncer-full.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+ureq.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,61 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/memex-types",
+    "crates/core-db",
+    "crates/core-inference",
+    "crates/core-indexer",
+    "crates/memex-worker",
+    "crates/memex-cli",
+    "crates/tauri-app",
+]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+memex-types = { path = "crates/memex-types" }
+core-db = { path = "crates/core-db" }
+core-inference = { path = "crates/core-inference" }
+core-indexer = { path = "crates/core-indexer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+hex = "0.4"
+ureq = "3"
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "0.0.16"
+tauri = { version = "2.13.1", features = ["specta", "tray-icon", "image-png"] }
+tauri-build = "2.8.1"
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+arboard = "3.7.0"
+tokio = { version = "1", features = ["fs", "sync", "time", "rt-multi-thread"] }
+base64 = "0.22"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+usearch = { version = "2.26.6" }
+roaring = "0.12.0"
+notify = "9.0.1"
+notify-debouncer-full = "0.8.0"
+blake3 = "1.8.9"
+pdfium-render = { version = "0.9.8", features = ["image_025"] }
+webp = "0.3.1"
+ort = { version = "=2.0.0-rc.15", features = ["directml", "download-binaries", "copy-dylibs", "half"] }
+oar-ocr = { version = "0.12.0", features = ["directml"] }
+tokenizers = { version = "1.0.1", default-features = false, features = ["unigram", "bpe", "wordpiece", "normalizers", "regex", "unicode-scripts", "convert"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+half = "2.7.1"
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

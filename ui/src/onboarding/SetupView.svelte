@@ -1,0 +1,324 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { commands, events } from "../bindings";
+  import type {
+    ModelDownloadProgress_Serialize as ModelDownloadProgress,
+    ModelFileStatus,
+  } from "../bindings";
+
+  type ThemeChoice = "paper" | "charcoal" | "auto";
+
+  let { onReady }: { onReady?: () => void } = $props();
+
+  const isTauri =
+    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  let theme = $state<ThemeChoice>("paper");
+  let files = $state<ModelFileStatus[]>([]);
+  let totalBytes = $state(0);
+  let downloadedBytes = $state(0);
+  let manifestUrl = $state("https://models.usefovea.app/models.json");
+  let active = $state(false);
+  let paused = $state(false);
+  let completed = $state(false);
+  let currentFile = $state<string | null>(null);
+  let currentStage = $state("Ready to download");
+  let errorMessage = $state<string | null>(null);
+
+  function formatMb(bytes: number): string {
+    if (bytes < 1024 * 1024) {
+      return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function applyTheme(next: ThemeChoice) {
+    theme = next;
+    try {
+      localStorage.setItem("fovea-theme", next);
+    } catch {
+      // ignore storage errors
+    }
+    if (next === "paper") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", next);
+    }
+  }
+
+  function cycleTheme() {
+    const order: ThemeChoice[] = ["paper", "charcoal", "auto"];
+    applyTheme(order[(order.indexOf(theme) + 1) % order.length]);
+  }
+
+  function themeLabel(choice: ThemeChoice): string {
+    if (choice === "paper") return "Paper";
+    if (choice === "charcoal") return "Charcoal";
+    return "Auto";
+  }
+
+  const pct = $derived(
+    totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0,
+  );
+
+  const hasPartial = $derived(downloadedBytes > 0 && !completed);
+
+  function applyPreviewDemo() {
+    files = [
+      {
+        id: "text_model",
+        filename: "text_model_pruned_int8.onnx",
+        role: "Text encoder (EN/ES/Code INT8)",
+        size_bytes: 125_325_000,
+        downloaded_bytes: 125_325_000,
+        present: true,
+        verified: true,
+      },
+      {
+        id: "tokenizer",
+        filename: "tokenizer_pruned.json",
+        role: "Pruned 50k tokenizer",
+        size_bytes: 3_020_000,
+        downloaded_bytes: 3_020_000,
+        present: true,
+        verified: true,
+      },
+      {
+        id: "vision_model",
+        filename: "vision_model_calibrated_int8.onnx",
+        role: "Visual encoder (DirectML INT8)",
+        size_bytes: 94_371_840,
+        downloaded_bytes: 58_000_000,
+        present: false,
+        verified: false,
+      },
+      {
+        id: "ocr_det",
+        filename: "pp-ocrv5_mobile_det.onnx",
+        role: "OCR detector (PP-OCRv5)",
+        size_bytes: 4_820_000,
+        downloaded_bytes: 0,
+        present: false,
+        verified: false,
+      },
+      {
+        id: "ocr_rec",
+        filename: "latin_pp-ocrv5_mobile_rec.onnx",
+        role: "OCR recognizer (Latin EN/ES)",
+        size_bytes: 8_070_000,
+        downloaded_bytes: 0,
+        present: false,
+        verified: false,
+      },
+      {
+        id: "ocr_dict",
+        filename: "ppocrv5_latin_dict.txt",
+        role: "OCR character table",
+        size_bytes: 30_000,
+        downloaded_bytes: 0,
+        present: false,
+        verified: false,
+      },
+    ];
+    totalBytes = files.reduce((acc, f) => acc + f.size_bytes, 0);
+    downloadedBytes = files.reduce((acc, f) => acc + f.downloaded_bytes, 0);
+    active = true;
+    currentFile = "vision_model_calibrated_int8.onnx";
+    currentStage = "Downloading";
+  }
+
+  async function refreshStatus() {
+    if (!isTauri) {
+      applyPreviewDemo();
+      return;
+    }
+    const res = await commands.getModelStatus();
+    if (res.status === "ok") {
+      files = res.data.files;
+      totalBytes = res.data.total_bytes;
+      downloadedBytes = res.data.downloaded_bytes;
+      manifestUrl = res.data.manifest_url;
+      if (res.data.ready) {
+        completed = true;
+        currentStage = "Ready";
+        onReady?.();
+      }
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function handleStartOrResume() {
+    errorMessage = null;
+    if (!isTauri) {
+      active = true;
+      paused = false;
+      currentStage = "Downloading (preview)";
+      return;
+    }
+    active = true;
+    paused = false;
+    currentStage = "Fetching manifest";
+    const res = await commands.startModelDownload(null);
+    if (res.status === "error") {
+      active = false;
+      errorMessage = res.error;
+    }
+  }
+
+  async function handlePause() {
+    if (!isTauri) {
+      active = false;
+      paused = true;
+      currentStage = "Paused";
+      return;
+    }
+    await commands.cancelModelDownload();
+  }
+
+  function applyProgress(p: ModelDownloadProgress) {
+    active = p.active;
+    paused = p.paused;
+    completed = p.completed;
+    currentFile = p.current_file;
+    currentStage = p.current_stage;
+    if (p.total_bytes > 0) totalBytes = p.total_bytes;
+    downloadedBytes = p.total_bytes_done;
+    if (p.error) errorMessage = p.error;
+
+    if (p.current_file) {
+      files = files.map((f) => {
+        if (f.filename !== p.current_file) return f;
+        const done = Math.min(f.size_bytes, p.file_bytes_done ?? 0);
+        const verified = p.current_stage === "Verified" || done >= f.size_bytes && p.completed;
+        return {
+          ...f,
+          downloaded_bytes: done,
+          present: verified || f.present,
+          verified: verified || f.verified,
+        };
+      });
+    }
+
+    if (p.completed) {
+      void refreshStatus();
+    }
+  }
+
+  function fileStatusLabel(f: ModelFileStatus): string {
+    if (f.verified) return "Verified";
+    if (active && currentFile === f.filename) return currentStage;
+    if (f.downloaded_bytes > 0) return `${formatMb(f.downloaded_bytes)} saved`;
+    return "Pending";
+  }
+
+  onMount(() => {
+    try {
+      const saved = (localStorage.getItem("fovea-theme") ??
+        localStorage.getItem("memex-theme")) as ThemeChoice | null;
+      if (saved === "paper" || saved === "charcoal" || saved === "auto") {
+        applyTheme(saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    void refreshStatus();
+
+    let unlisten: (() => void) | null = null;
+    if (isTauri) {
+      void events.modelDownloadProgressEvent
+        .listen((ev) => {
+          applyProgress(ev.payload);
+        })
+        .then((fn) => {
+          unlisten = fn;
+        });
+    }
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  });
+</script>
+
+<div class="setup-shell">
+  <header class="setup-header">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
+      <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
+      <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
+      <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
+      <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
+    </svg>
+    <span class="setup-brand">Fovea</span>
+  </header>
+
+  <main class="setup-main">
+    <section class="setup-panel" aria-label="First-run local model setup">
+      <div class="setup-intro">
+        <h1 class="setup-title">Download local AI models</h1>
+        <p class="setup-subtitle">
+          100% offline after setup · SHA-256 verified · zero cloud uploads
+        </p>
+      </div>
+
+      <div class="progress-block">
+        <div class="progress-meta">
+          <span>{currentStage}{currentFile ? ` · ${currentFile}` : ""}</span>
+          <span>{formatMb(downloadedBytes)} / {formatMb(totalBytes)} ({pct}%)</span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+          <div class="progress-fill" style:width="{pct}%"></div>
+        </div>
+      </div>
+
+      <div class="manifest-table" role="table" aria-label="Model artifacts">
+        {#each files as f (f.filename)}
+          <div class="manifest-row" role="row">
+            <div class="row-primary" role="cell">
+              <span class="row-name">{f.filename}</span>
+              <span class="row-role">{f.role}</span>
+            </div>
+            <span class="row-size" role="cell">{formatMb(f.size_bytes)}</span>
+            <span class={["row-state", f.verified && "verified"]} role="cell">
+              {fileStatusLabel(f)}
+            </span>
+          </div>
+        {/each}
+      </div>
+
+      {#if errorMessage}
+        <p class="setup-error">{errorMessage}</p>
+      {/if}
+
+      <div class="setup-actions">
+        {#if completed}
+          <button type="button" class="primary-action" onclick={() => onReady?.()}>
+            Open Fovea
+          </button>
+        {:else if active}
+          <button type="button" class="secondary-action" onclick={() => void handlePause()}>
+            Pause download
+          </button>
+        {:else}
+          <button type="button" class="primary-action" onclick={() => void handleStartOrResume()}>
+            {errorMessage
+              ? "Retry download"
+              : hasPartial || paused
+                ? "Resume download"
+                : `Download models (${formatMb(totalBytes)})`}
+          </button>
+        {/if}
+        <span class="source-note">Source: {manifestUrl}</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="setup-footer">
+    <span>Resumable HTTPS · Verified with SHA-256 before activation</span>
+    <button type="button" class="theme-toggle" onclick={cycleTheme} title="Switch theme">
+      {themeLabel(theme)}
+    </button>
+  </footer>
+</div>

@@ -1,0 +1,18 @@
+[package]
+name = "core-inference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memex-types.workspace = true
+ort.workspace = true
+oar-ocr.workspace = true
+tokenizers.workspace = true
+image.workspace = true
+half.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

@@ -1,0 +1,728 @@
+<script lang="ts">
+  import { onDestroy, onMount } from "svelte";
+  import { commands, events } from "../bindings";
+  import type {
+    BoardNodeItem_Serialize as BoardNodeItem,
+    BoardSummary,
+    UnitDetail_Serialize as UnitDetail,
+  } from "../bindings";
+  import ActiveCardOverlay from "./ActiveCardOverlay.svelte";
+  import { SpatialCanvasEngine } from "./canvasEngine";
+  import {
+    resolvePaletteFromCss,
+    type CanvasCard,
+    type CanvasTelemetry,
+    type CardTextureProvider,
+    type SelectedCardRect,
+    type ThemeChoice,
+    type ThumbSize,
+  } from "./types";
+
+  const isTauri =
+    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  function parseRouteParams(): { boardId: number | null; stressCount: number } {
+    const search = new URLSearchParams(window.location.search);
+    const hash = window.location.hash || "";
+    const qIdx = hash.indexOf("?");
+    const hashParams = qIdx >= 0 ? new URLSearchParams(hash.slice(qIdx + 1)) : new URLSearchParams();
+    const rawBoard = search.get("board") ?? hashParams.get("board");
+    const rawStress = search.get("stress") ?? hashParams.get("stress");
+    const boardId = rawBoard ? Number.parseInt(rawBoard, 10) : null;
+    const stressCount = rawStress ? Number.parseInt(rawStress, 10) : 0;
+    return {
+      boardId: boardId !== null && Number.isFinite(boardId) ? boardId : null,
+      stressCount: Number.isFinite(stressCount) ? stressCount : 0,
+    };
+  }
+
+  function basename(relPath: string): string {
+    const parts = relPath.split(/[\\/]/);
+    return parts[parts.length - 1] || relPath;
+  }
+
+  function nodeToCard(n: BoardNodeItem): CanvasCard {
+    return {
+      id: n.id,
+      boardId: n.board_id,
+      unitId: n.unit_id,
+      assetId: n.asset_id,
+      relPath: n.rel_path,
+      title: basename(n.rel_path),
+      kind: n.kind,
+      unitIndex: n.unit_index,
+      pageCount: n.page_count,
+      width: n.width,
+      height: n.height,
+      thumbKey: n.thumb_key,
+      dominantRgb: n.dominant_rgb,
+      snippet: n.snippet,
+      x: n.x ?? 0,
+      y: n.y ?? 0,
+      w: n.w ?? 260,
+      h: n.h ?? 210,
+      note: n.note,
+    };
+  }
+
+  function createStressFixture(count: number): {
+    cards: CanvasCard[];
+    provider: CardTextureProvider;
+  } {
+    const palette = [
+      0x1f5e4b, 0x264b5d, 0x4b463d, 0x6b3a3a, 0x3b4958,
+      0x2f5340, 0x5c5346, 0x222622, 0x415660, 0x73624f,
+    ];
+    const kinds: Array<"image" | "pdf" | "text"> = ["image", "image", "image", "pdf", "text"];
+    const cols = Math.ceil(Math.sqrt(count * 1.35));
+    const cardW = 260;
+    const cardH = 210;
+    const gap = 24;
+    const cards: CanvasCard[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const kind = kinds[i % kinds.length];
+      const color = palette[i % palette.length];
+      const file =
+        kind === "pdf"
+          ? `spec_${String(i).padStart(4, "0")}.pdf`
+          : kind === "text"
+            ? `note_${String(i).padStart(4, "0")}.md`
+            : `shot_${String(i).padStart(4, "0")}.png`;
+      cards.push({
+        id: i + 1,
+        boardId: 1,
+        unitId: i + 1,
+        assetId: i + 1,
+        relPath: `corpus/${file}`,
+        title: file,
+        kind,
+        unitIndex: kind === "pdf" ? i % 5 : 0,
+        pageCount: kind === "pdf" ? 5 : null,
+        width: kind === "text" ? null : 1280,
+        height: kind === "text" ? null : 960,
+        thumbKey: kind === "text" ? null : `stress_${i}`,
+        dominantRgb: color,
+        snippet:
+          kind === "pdf"
+            ? `Technical architecture figure #${i}: SQLite WAL + usearch HNSW + DirectML FP16 worker pipeline.`
+            : kind === "text"
+              ? `Editorial note #${i}: local-first multimodal retrieval under 15 ms with zero cloud dependencies.`
+              : `Captured UI/code plate #${i}: Fovea spatial board LRU cache verification asset.`,
+        x: col * (cardW + gap),
+        y: row * (cardH + gap),
+        w: cardW,
+        h: cardH,
+        note: i === 0 ? "Stress fixture reference plate" : null,
+      });
+    }
+
+    const drawCanvas = document.createElement("canvas");
+    const ctx = drawCanvas.getContext("2d")!;
+
+    const provider: CardTextureProvider = {
+      async loadBitmap(
+        thumbKey: string,
+        size: ThumbSize,
+        signal: AbortSignal,
+      ): Promise<ImageBitmap> {
+        if (signal.aborted) {
+          throw new DOMException("aborted", "AbortError");
+        }
+        const idx = Number.parseInt(thumbKey.replace("stress_", ""), 10) || 0;
+        const w = size;
+        const h = Math.round(size * 0.75);
+        drawCanvas.width = w;
+        drawCanvas.height = h;
+
+        const base = palette[idx % palette.length];
+        const hex = `#${base.toString(16).padStart(6, "0")}`;
+        const light = idx % 2 === 0;
+        ctx.fillStyle = light ? "#FAF9F6" : "#1B1D1A";
+        ctx.fillRect(0, 0, w, h);
+
+        // Header bar
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, w, Math.round(h * 0.16));
+
+        // Editorial grid diagram / code lines
+        ctx.fillStyle = light ? "#171816" : "#ECEAE4";
+        ctx.font = `600 ${Math.round(w * 0.055)}px "Cascadia Mono", Consolas, monospace`;
+        ctx.fillText(`PLATE #${String(idx).padStart(4, "0")}`, Math.round(w * 0.06), Math.round(h * 0.11));
+
+        ctx.fillStyle = light ? "#EAE6DD" : "#232622";
+        ctx.fillRect(Math.round(w * 0.06), Math.round(h * 0.24), Math.round(w * 0.88), Math.round(h * 0.32));
+
+        ctx.fillStyle = hex;
+        const barCount = 4;
+        for (let b = 0; b < barCount; b++) {
+          const bw = Math.round(w * (0.28 + ((idx * 17 + b * 23) % 48) / 100));
+          ctx.fillRect(
+            Math.round(w * 0.06),
+            Math.round(h * (0.64 + b * 0.075)),
+            bw,
+            Math.max(4, Math.round(h * 0.032)),
+          );
+        }
+
+        // Geometric accent block inside diagram box
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = Math.max(2, Math.round(w * 0.008));
+        ctx.strokeRect(
+          Math.round(w * 0.12),
+          Math.round(h * 0.30),
+          Math.round(w * 0.28),
+          Math.round(h * 0.20),
+        );
+        ctx.strokeRect(
+          Math.round(w * 0.56),
+          Math.round(h * 0.30),
+          Math.round(w * 0.28),
+          Math.round(h * 0.20),
+        );
+        ctx.beginPath();
+        ctx.moveTo(Math.round(w * 0.40), Math.round(h * 0.40));
+        ctx.lineTo(Math.round(w * 0.56), Math.round(h * 0.40));
+        ctx.stroke();
+
+        // Yield once so queued tasks remain interruptible during rapid pans.
+        await Promise.resolve();
+        if (signal.aborted) {
+          throw new DOMException("aborted", "AbortError");
+        }
+        return await createImageBitmap(drawCanvas);
+      },
+    };
+
+    return { cards, provider };
+  }
+
+  let stageEl: HTMLDivElement | undefined = $state();
+  let engine: SpatialCanvasEngine | null = null;
+  let boards = $state<BoardSummary[]>([]);
+  let activeBoardId = $state<number | null>(null);
+  let selectedRect = $state<SelectedCardRect | null>(null);
+  let selectedDetail = $state<UnitDetail | null>(null);
+  let theme = $state<ThemeChoice>("paper");
+  let toast = $state<string | null>(null);
+  let errorMessage = $state<string | null>(null);
+  let creatingBoard = $state(false);
+  let newBoardName = $state("");
+  let telemetry = $state<CanvasTelemetry>({
+    totalCards: 0,
+    visibleCards: 0,
+    zoom: 0.55,
+    lodTier: 1,
+    lodLabel: "256px",
+    fps: 60,
+    frameTimeP50Ms: 16.6,
+    frameTimeP95Ms: 16.6,
+    frameTimeMaxMs: 16.6,
+    vramBytes: 0,
+    vramPeakBytes: 0,
+    vramBudgetBytes: 128 * 1024 * 1024,
+    cachedTextures: 0,
+    evictionCount: 0,
+    inFlightLoads: 0,
+    totalLoads: 0,
+    poolActive: 0,
+    poolFree: 0,
+    cameraX: 0,
+    cameraY: 0,
+    selectedCardId: null,
+    destroyed: false,
+    contextLost: false,
+  });
+
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let moveTimer: ReturnType<typeof setTimeout> | null = null;
+  const pendingMoves = new Map<number, { id: number; x: number; y: number; w: number; h: number }>();
+
+  function showToast(msg: string) {
+    toast = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast = null;
+    }, 2000);
+  }
+
+  function applyTheme(next: ThemeChoice) {
+    theme = next;
+    try {
+      localStorage.setItem("fovea-theme", next);
+    } catch {
+      // ignore storage errors
+    }
+    if (next === "paper") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", next);
+    }
+    requestAnimationFrame(() => {
+      engine?.setTheme(resolvePaletteFromCss());
+    });
+  }
+
+  function cycleTheme() {
+    const order: ThemeChoice[] = ["paper", "charcoal", "auto"];
+    applyTheme(order[(order.indexOf(theme) + 1) % order.length]);
+  }
+
+  function themeLabel(choice: ThemeChoice): string {
+    if (choice === "paper") return "Paper";
+    if (choice === "charcoal") return "Charcoal";
+    return "Auto";
+  }
+
+  function flushPendingMoves() {
+    if (!isTauri || activeBoardId === null || pendingMoves.size === 0) return;
+    const batch = Array.from(pendingMoves.values());
+    pendingMoves.clear();
+    void commands.updateBoardNodesLayout(activeBoardId, batch);
+  }
+
+  function queueCardMove(card: CanvasCard) {
+    pendingMoves.set(card.id, {
+      id: card.id,
+      x: card.x,
+      y: card.y,
+      w: card.w,
+      h: card.h,
+    });
+    if (moveTimer) clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      flushPendingMoves();
+    }, 180);
+  }
+
+  async function loadBoard(boardId: number | null, fitView = true) {
+    if (!isTauri) return;
+    errorMessage = null;
+    const listRes = await commands.listBoards();
+    if (listRes.status === "ok") {
+      boards = listRes.data;
+    }
+    const detailRes = await commands.getBoardDetail(boardId);
+    if (detailRes.status === "error") {
+      errorMessage = detailRes.error;
+      return;
+    }
+    if (!detailRes.data) return;
+    activeBoardId = detailRes.data.board.id;
+    const cards = detailRes.data.nodes.map(nodeToCard);
+    engine?.setCards(cards, fitView);
+  }
+
+  async function loadUnitDetailForSelection(card: CanvasCard | null) {
+    if (!card) {
+      selectedDetail = null;
+      return;
+    }
+    if (!isTauri) {
+      selectedDetail = {
+        unit_id: card.unitId,
+        asset_id: card.assetId,
+        abs_path: `C:\\stress\\${card.relPath.replaceAll("/", "\\")}`,
+        rel_path: card.relPath,
+        kind: card.kind,
+        unit_index: card.unitIndex,
+        page_count: card.pageCount,
+        width: card.width,
+        height: card.height,
+        thumb_key: card.thumbKey,
+        dominant_rgb: card.dominantRgb,
+        extracted_text: card.snippet,
+      };
+      return;
+    }
+    const res = await commands.getUnitDetail(card.unitId);
+    if (res.status === "ok") {
+      selectedDetail = res.data;
+    }
+  }
+
+  async function submitNewBoard() {
+    const clean = newBoardName.trim();
+    if (!clean) {
+      creatingBoard = false;
+      return;
+    }
+    if (!isTauri) {
+      creatingBoard = false;
+      newBoardName = "";
+      showToast("Preview mode: board creation disabled");
+      return;
+    }
+    const res = await commands.createBoard(clean);
+    if (res.status === "ok") {
+      creatingBoard = false;
+      newBoardName = "";
+      await loadBoard(res.data.id, true);
+      showToast(`Created ${res.data.name}`);
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function populateCurrentBoard() {
+    if (!isTauri || activeBoardId === null) {
+      showToast("Preview mode: populate disabled");
+      return;
+    }
+    const res = await commands.populateBoardFromIndex(activeBoardId, 1000);
+    if (res.status === "ok") {
+      await loadBoard(activeBoardId, true);
+      showToast(`Added ${res.data} indexed ${res.data === 1 ? "item" : "items"}`);
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function openSelected() {
+    if (!selectedRect) return;
+    if (!isTauri) {
+      showToast("Preview mode: open action disabled");
+      return;
+    }
+    const res = await commands.openUnit(selectedRect.card.unitId);
+    if (res.status === "error") errorMessage = res.error;
+  }
+
+  async function copySelected() {
+    if (!selectedRect) return;
+    if (!isTauri) {
+      showToast("Copied excerpt");
+      return;
+    }
+    const res = await commands.copyUnitText(selectedRect.card.unitId);
+    if (res.status === "ok") showToast(res.data);
+    else errorMessage = res.error;
+  }
+
+  async function revealSelected() {
+    if (!selectedRect || !isTauri) return;
+    const res = await commands.revealUnit(selectedRect.card.unitId);
+    if (res.status === "error") errorMessage = res.error;
+  }
+
+  async function saveSelectedNote(note: string) {
+    if (!selectedRect) return;
+    const cleaned = note.trim() || null;
+    engine?.updateCardNote(selectedRect.card.id, cleaned);
+    if (!isTauri) return;
+    const res = await commands.updateBoardNodeNote(selectedRect.card.id, cleaned);
+    if (res.status === "error") errorMessage = res.error;
+  }
+
+  async function removeSelected() {
+    if (!selectedRect) return;
+    const nodeId = selectedRect.card.id;
+    engine?.removeCard(nodeId);
+    if (!isTauri) {
+      showToast("Removed from preview board");
+      return;
+    }
+    const res = await commands.removeBoardNode(nodeId);
+    if (res.status === "error") errorMessage = res.error;
+  }
+
+  function destroyEngineSync() {
+    flushPendingMoves();
+    engine?.destroy();
+    engine = null;
+  }
+
+  function openSpotlightWindow() {
+    if (!isTauri) {
+      window.location.href = "/";
+      return;
+    }
+    void commands.openSpotlight();
+  }
+
+  function handleKeydown(ev: KeyboardEvent) {
+    if (creatingBoard) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      if (selectedRect) {
+        engine?.selectCard(null);
+      } else if (isTauri) {
+        destroyEngineSync();
+        void commands.dismissCanvas();
+      }
+    } else if ((ev.key === "+" || ev.key === "=") && !ev.ctrlKey) {
+      engine?.setZoom(engine.getZoom() * 1.25);
+    } else if (ev.key === "-" && !ev.ctrlKey) {
+      engine?.setZoom(engine.getZoom() * 0.8);
+    } else if (ev.key === "0") {
+      engine?.fitToBounds();
+    }
+  }
+
+  function handleBeforeUnload() {
+    destroyEngineSync();
+  }
+
+  onMount(() => {
+    try {
+      const saved = (localStorage.getItem("fovea-theme") ??
+        localStorage.getItem("memex-theme")) as ThemeChoice | null;
+      if (saved === "paper" || saved === "charcoal" || saved === "auto") {
+        theme = saved;
+        if (saved === "paper") document.documentElement.removeAttribute("data-theme");
+        else document.documentElement.setAttribute("data-theme", saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    const route = parseRouteParams();
+    let lastSelectedId: number | null = null;
+    let unlisten: (() => void) | null = null;
+
+    const initAsync = async () => {
+      if (!stageEl) return;
+      const stressFixture =
+        !isTauri && route.stressCount > 0
+          ? createStressFixture(Math.min(5000, Math.max(10, route.stressCount)))
+          : !isTauri
+            ? createStressFixture(24)
+            : null;
+
+      const created = new SpatialCanvasEngine({
+        host: stageEl,
+        palette: resolvePaletteFromCss(),
+        provider: stressFixture?.provider,
+        callbacks: {
+          onTelemetry: (t) => {
+            telemetry = t;
+          },
+          onSelectionChange: (rect) => {
+            selectedRect = rect;
+            const nextId = rect?.card.id ?? null;
+            if (nextId !== lastSelectedId) {
+              lastSelectedId = nextId;
+              void loadUnitDetailForSelection(rect?.card ?? null);
+            }
+          },
+          onCardMoved: queueCardMove,
+          onCardOpen: (card) => {
+            if (isTauri) {
+              void commands.openUnit(card.unitId);
+            } else {
+              showToast(`Preview open: ${card.title}`);
+            }
+          },
+        },
+      });
+      engine = created;
+      await created.init();
+
+      // Expose deterministic benchmark hook for Gate 4 verification.
+      (window as unknown as Record<string, unknown>).__FOVEA_CANVAS_BENCH__ = {
+        setCamera: (x: number, y: number, z: number) => engine?.setCamera(x, y, z),
+        fitToBounds: () => engine?.fitToBounds(),
+        resetMetrics: () => engine?.resetFrameMetrics(),
+        getTelemetry: () => engine?.getTelemetry() ?? telemetry,
+        selectCardByIndex: (idx: number) => engine?.selectCardByIndex(idx) ?? null,
+        setTheme: (next: ThemeChoice) => applyTheme(next),
+        runSweep: async (params: {
+          zoom: number;
+          frames: number;
+          startX: number;
+          startY: number;
+          dx: number;
+          dy: number;
+        }) => {
+          if (!engine) return null;
+          engine.setCamera(params.startX, params.startY, params.zoom);
+          engine.resetFrameMetrics();
+          for (let i = 0; i < params.frames; i++) {
+            engine.setCamera(
+              params.startX + params.dx * (i / Math.max(1, params.frames - 1)),
+              params.startY + params.dy * (i / Math.max(1, params.frames - 1)),
+              params.zoom,
+            );
+            await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          }
+          // Wait briefly for trailing texture decodes to settle and check peak VRAM.
+          await new Promise((r) => setTimeout(r, 250));
+          return engine.getTelemetry();
+        },
+        triggerDestroy: () => {
+          destroyEngineSync();
+          return telemetry;
+        },
+      };
+
+      if (stressFixture) {
+        boards = [
+          {
+            id: 1,
+            name: stressFixture.cards.length >= 100 ? "Stress Board" : "Preview Board",
+            updated_ms: Date.now(),
+            node_count: stressFixture.cards.length,
+          },
+        ];
+        activeBoardId = 1;
+        created.setCards(stressFixture.cards, true);
+      } else {
+        await loadBoard(route.boardId, true);
+        unlisten = await events.boardUpdatedEvent.listen((ev) => {
+          if (activeBoardId === null || ev.payload.board_id === activeBoardId) {
+            void loadBoard(ev.payload.board_id, false);
+          }
+        });
+      }
+    };
+
+    void initAsync();
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handleBeforeUnload);
+
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handleBeforeUnload);
+      if (unlisten) unlisten();
+    };
+  });
+
+  onDestroy(() => {
+    if (toastTimer) clearTimeout(toastTimer);
+    if (moveTimer) clearTimeout(moveTimer);
+    destroyEngineSync();
+  });
+
+  const vramMb = $derived(telemetry.vramBytes / (1024 * 1024));
+  const vramBudgetMb = $derived(telemetry.vramBudgetBytes / (1024 * 1024));
+  const zoomPct = $derived(Math.round(telemetry.zoom * 100));
+</script>
+
+<svelte:window onkeydown={handleKeydown} />
+
+<div class="canvas-shell">
+  <header class="canvas-bar">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
+      <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
+      <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
+      <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
+      <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
+    </svg>
+
+    <div class="board-controls">
+      <select
+        class="board-select"
+        aria-label="Active board"
+        value={activeBoardId ?? ""}
+        onchange={(e) => {
+          const val = Number.parseInt((e.currentTarget as HTMLSelectElement).value, 10);
+          if (Number.isFinite(val)) void loadBoard(val, true);
+        }}
+      >
+        {#each boards as b (b.id)}
+          <option value={b.id}>{b.name} ({b.node_count})</option>
+        {/each}
+      </select>
+
+      {#if creatingBoard}
+        <form
+          class="new-board-form"
+          onsubmit={(e) => {
+            e.preventDefault();
+            void submitNewBoard();
+          }}
+        >
+          <input
+            class="new-board-input"
+            type="text"
+            placeholder="Board name"
+            bind:value={newBoardName}
+            onkeydown={(e) => {
+              if (e.key === "Escape") {
+                creatingBoard = false;
+                newBoardName = "";
+              }
+            }}
+          />
+          <button type="submit" class="bar-btn">Create</button>
+        </form>
+      {:else}
+        <button type="button" class="bar-btn" onclick={() => (creatingBoard = true)}>
+          + Board
+        </button>
+      {/if}
+
+      <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
+        Populate
+      </button>
+    </div>
+
+    <div class="bar-right">
+      <div class="segmented" role="group" aria-label="Zoom controls">
+        <button type="button" class="seg-btn" onclick={() => engine?.setZoom(engine.getZoom() * 0.8)}>−</button>
+        <button type="button" class="seg-btn zoom-readout" onclick={() => engine?.setZoom(1)}>{zoomPct}%</button>
+        <button type="button" class="seg-btn" onclick={() => engine?.setZoom(engine.getZoom() * 1.25)}>+</button>
+        <button type="button" class="seg-btn" onclick={() => engine?.fitToBounds()}>Fit</button>
+      </div>
+
+      <button type="button" class="bar-btn" onclick={openSpotlightWindow}>
+        Spotlight
+      </button>
+    </div>
+  </header>
+
+  <main class="canvas-stage-wrap">
+    <div class="canvas-stage" bind:this={stageEl}></div>
+
+    {#if telemetry.totalCards === 0 && !telemetry.destroyed}
+      <div class="canvas-empty">
+        <h2>Empty board</h2>
+        <p>
+          Pin results from Spotlight or populate this board with your indexed screenshots, diagrams, PDFs, and notes.
+        </p>
+        <button type="button" class="primary-action" onclick={() => void populateCurrentBoard()}>
+          Populate from index
+        </button>
+      </div>
+    {/if}
+
+    {#if selectedRect}
+      <ActiveCardOverlay
+        selection={selectedRect}
+        detail={selectedDetail}
+        onOpen={() => void openSelected()}
+        onCopy={() => void copySelected()}
+        onReveal={() => void revealSelected()}
+        onSaveNote={(note) => void saveSelectedNote(note)}
+        onRemove={() => void removeSelected()}
+        onClose={() => engine?.selectCard(null)}
+      />
+    {/if}
+
+    {#if errorMessage}
+      <p class="canvas-error">{errorMessage}</p>
+    {/if}
+  </main>
+
+  <footer class="status-footer">
+    <div class="footer-left">
+      <span>
+        {telemetry.totalCards} {telemetry.totalCards === 1 ? "card" : "cards"} · {telemetry.visibleCards} visible · LOD {telemetry.lodTier} ({telemetry.lodLabel}) · {vramMb.toFixed(1)} / {vramBudgetMb.toFixed(0)} MB VRAM
+      </span>
+      {#if toast}
+        <span class="footer-toast">{toast}</span>
+      {/if}
+    </div>
+
+    <div class="footer-right">
+      <span class="footer-hints">Drag pan · Wheel zoom · Click inspect · 0 fit · Esc close</span>
+      <button type="button" class="theme-toggle" onclick={cycleTheme} title="Switch theme">
+        {themeLabel(theme)}
+      </button>
+    </div>
+  </footer>
+</div>

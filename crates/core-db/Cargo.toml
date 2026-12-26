@@ -1,0 +1,15 @@
+[package]
+name = "core-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memex-types.workspace = true
+rusqlite.workspace = true
+usearch.workspace = true
+roaring.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

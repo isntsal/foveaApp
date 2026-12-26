@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fovea — Local-First Visual Memory for Windows</title>
+    <meta
+      name="description"
+      content="Find any screenshot, diagram, PDF page, or note in milliseconds. 100% offline on Windows 11 with zero cloud uploads and zero file lock-in."
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top">
+          <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+            <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
+            <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
+            <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
+            <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
+            <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
+          </svg>
+          <span class="brand-name">Fovea</span>
+        </a>
+
+        <nav class="header-nav" aria-label="Primary">
+          <a href="#features">Capabilities</a>
+          <a href="#benchmarks">Benchmarks</a>
+          <button type="button" class="theme-toggle" id="themeToggle">Paper</button>
+          <a class="btn-primary btn-sm" href="#download">Download v1.0</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <h1>Find any screenshot, diagram, or PDF page in under 5 ms.</h1>
+            <p class="hero-lead">
+              Local-first multimodal search and a 60 FPS spatial board for Windows 11.
+              Bilingual EN/ES concept and OCR retrieval — 100% offline, without moving or locking a single file.
+            </p>
+            <div class="hero-actions">
+              <a class="btn-primary" href="#download">Download for Windows 11</a>
+              <span class="hero-meta">Perpetual license · No subscription · 0 cloud uploads</span>
+            </div>
+          </div>
+
+          <figure class="hero-plate">
+            <img src="./assets/spotlight_paper.png" alt="Fovea Spotlight instant search interface in Archival Paper light theme" />
+            <figcaption>Fovea Spotlight · Archival Paper theme</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="benchmarks" class="metrics-band">
+        <div class="container metrics-grid">
+          <div class="metric-cell">
+            <span class="metric-value">4.35 ms</span>
+            <span class="metric-label">Hybrid search (100,000 vectors)</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-value">60.0 FPS</span>
+            <span class="metric-label">1,000-card WebGL2 spatial board</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-value">7.4 MB</span>
+            <span class="metric-label">Private RAM hibernated in tray</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-value">100%</span>
+            <span class="metric-label">Offline · SHA-256 verified models</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" class="features">
+        <div class="container feature-stack">
+          <article class="feature-row">
+            <div class="feature-copy">
+              <h2>Instant hybrid recall (EN / ES)</h2>
+              <p>
+                Combines pruned SigLIP 2 semantic embeddings with SQLite FTS5 BM25 OCR text
+                through Reciprocal Rank Fusion. Search code errors, UI layouts, or paste an image directly from the clipboard.
+              </p>
+            </div>
+            <figure class="feature-plate">
+              <img src="./assets/spotlight_charcoal.png" alt="Fovea Spotlight interface in Bakelite Charcoal dark mode" />
+              <figcaption>Bakelite Charcoal theme · Instant Ctrl+V visual lookup</figcaption>
+            </figure>
+          </article>
+
+          <article class="feature-row feature-row-reverse">
+            <div class="feature-copy">
+              <h2>Spatial board built on WebGL2</h2>
+              <p>
+                Pin references onto an infinite board powered by PixiJS v8 and an R-Tree spatial index.
+                Three semantic LOD tiers keep texture memory capped strictly under 128 MB VRAM and destroy the GPU context on close.
+              </p>
+            </div>
+            <figure class="feature-plate">
+              <img src="./assets/canvas_live.png" alt="Fovea Spatial Board displaying real screenshots, PDF figures, and code captures" />
+              <figcaption>Zero file copying · Aspect-safe plates · 1 active inspector overlay</figcaption>
+            </figure>
+          </article>
+        </div>
+      </section>
+
+      <section id="download" class="download-section">
+        <div class="container download-box">
+          <div>
+            <h2>Built for quiet speed on Windows 11</h2>
+            <p>
+              Compact native installer (24.8 MiB NSIS / 34.0 MiB MSI) with zero bundled weights. Verified local AI models (312.2 MiB) download once on first run from <code>models.usefovea.app</code> and run completely offline thereafter.
+            </p>
+          </div>
+          <div class="download-actions">
+            <a class="btn-primary" href="https://models.usefovea.app/Fovea_0.1.0_x64-setup.exe">Download NSIS (.exe)</a>
+            <span class="download-note">x64 · DirectML GPU + CPU AVX2 fallback · Zero telemetry</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>Fovea · usefovea.app</span>
+        <span>Apache-2.0 / MIT runtime stack · Zero-Lock-In NTFS indexing</span>
+      </div>
+    </footer>
+
+    <script>
+      const btn = document.getElementById("themeToggle");
+      const order = ["paper", "charcoal"];
+      let current = "paper";
+      btn.addEventListener("click", () => {
+        current = current === "paper" ? "charcoal" : "paper";
+        if (current === "paper") {
+          document.documentElement.removeAttribute("data-theme");
+          btn.textContent = "Paper";
+        } else {
+          document.documentElement.setAttribute("data-theme", "charcoal");
+          btn.textContent = "Charcoal";
+        }
+      });
+    </script>
+  </body>
+</html>
