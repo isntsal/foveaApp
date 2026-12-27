@@ -146,7 +146,10 @@ fn run_visual_query_from_file(
         _ => return Err("unexpected worker response for image query".into()),
     };
 
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "db lock poisoned".to_string())?;
     let hits = db
         .search_hybrid("", Some(&vec_i8), filter, limit.clamp(1, 100))
         .map_err(|e| e.to_string())?;
@@ -225,7 +228,8 @@ pub fn spawn_background_drain(app: AppHandle, state: Arc<AppState>) {
                 let mut touched_boards: HashSet<i64> = HashSet::new();
                 let remaining = match state.db.lock() {
                     Ok(db) => {
-                        match exec_res.and_then(|processed| commit_processed_job(&db, &job, processed))
+                        match exec_res
+                            .and_then(|processed| commit_processed_job(&db, &job, processed))
                         {
                             Ok(unit_ids) => {
                                 session_indexed += 1;
@@ -245,13 +249,10 @@ pub fn spawn_background_drain(app: AppHandle, state: Arc<AppState>) {
                             Err(err) => {
                                 let msg = err.to_string();
                                 last_error = Some(format!("{file_name}: {msg}"));
-                                let backoff_ms = (10_000i64 << (job.attempts.clamp(0, 6) as u32))
-                                    .min(600_000);
-                                let _ = db.mark_job_failed(
-                                    job.asset_id,
-                                    now_ms() + backoff_ms,
-                                    &msg,
-                                );
+                                let backoff_ms =
+                                    (10_000i64 << (job.attempts.clamp(0, 6) as u32)).min(600_000);
+                                let _ =
+                                    db.mark_job_failed(job.asset_id, now_ms() + backoff_ms, &msg);
                             }
                         }
                         db.stats_counts().map_or(0, |(_, _, p)| p)
@@ -290,8 +291,7 @@ pub fn spawn_background_drain(app: AppHandle, state: Arc<AppState>) {
         .emit(&app);
 
         state.drain_running.store(false, Ordering::SeqCst);
-        if state.drain_dirty.swap(false, Ordering::SeqCst)
-            && !state.exiting.load(Ordering::Relaxed)
+        if state.drain_dirty.swap(false, Ordering::SeqCst) && !state.exiting.load(Ordering::Relaxed)
         {
             spawn_background_drain(app, state);
         }
@@ -331,7 +331,11 @@ pub fn attach_watcher_and_scan_root(
                         .ok()
                         .and_then(|db| {
                             core_indexer::watcher::apply_debounced_events(
-                                &db, root_id, &dir_bg, &events, now_ms(),
+                                &db,
+                                root_id,
+                                &dir_bg,
+                                &events,
+                                now_ms(),
                             )
                             .ok()
                         })
@@ -385,7 +389,8 @@ pub fn attach_watcher_and_scan_root(
         }
         if let Ok(db) = state.db.lock() {
             let ts = now_ms();
-            if !aborted && dir.is_dir()
+            if !aborted
+                && dir.is_dir()
                 && let Ok(active_rels) = db.list_active_rel_paths_for_root(root_id)
             {
                 for db_rel in active_rels {
@@ -415,7 +420,10 @@ fn register_watched_folder_sync(
     let clean_path = strip_win_verbatim_prefix(&canonical);
 
     let (root_id, info) = {
-        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "db lock poisoned".to_string())?;
         let id = db.register_root(&clean_path).map_err(|e| e.to_string())?;
         let info = db
             .list_roots_with_counts()
@@ -462,7 +470,10 @@ fn import_paths_sync(
 
     // Snapshot active watched roots (`enabled == true`) so files inside them reuse their root.
     let active_roots: Vec<(i64, PathBuf)> = {
-        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "db lock poisoned".to_string())?;
         db.list_roots_with_counts()
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -515,14 +526,20 @@ fn import_paths_sync(
         let (root_id, root_path) = if let Some((id, rp)) = matched_root {
             (id, rp)
         } else {
-            let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            let db = state
+                .db
+                .lock()
+                .map_err(|_| "db lock poisoned".to_string())?;
             let id = db.register_file_root(parent).map_err(|e| e.to_string())?;
             (id, parent.to_path_buf())
         };
 
         // Reconcile single file (computes FileID/BLAKE3 in-place, never moves original).
         let outcome = {
-            let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            let db = state
+                .db
+                .lock()
+                .map_err(|_| "db lock poisoned".to_string())?;
             reconcile_single_file(&db, root_id, &root_path, &clean).map_err(|e| e.to_string())?
         };
 
@@ -543,7 +560,10 @@ fn import_paths_sync(
             | ReconcileOutcome::ReconciledMove { asset_id } => {
                 out.files_already_indexed += 1;
                 if let Some(board_id) = target_board_id {
-                    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+                    let db = state
+                        .db
+                        .lock()
+                        .map_err(|_| "db lock poisoned".to_string())?;
                     let unit_ids = db
                         .list_unit_ids_for_asset(asset_id)
                         .map_err(|e| e.to_string())?;
@@ -848,7 +868,10 @@ pub async fn copy_unit_text(
             (detail.abs_path, "Copied file path".to_string())
         } else if detail.extracted_text.len() > MAX_COPY_TEXT_BYTES {
             let cut = floor_utf8_boundary(&detail.extracted_text, MAX_COPY_TEXT_BYTES);
-            (detail.extracted_text[..cut].to_string(), "Copied text".to_string())
+            (
+                detail.extracted_text[..cut].to_string(),
+                "Copied text".to_string(),
+            )
         } else {
             (detail.extracted_text, "Copied text".to_string())
         };
@@ -1219,7 +1242,9 @@ pub async fn create_board(
     let st = Arc::clone(state.inner());
     run_blocking(move || {
         let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let board = db.create_board(&name, now_ms()).map_err(|e| e.to_string())?;
+        let board = db
+            .create_board(&name, now_ms())
+            .map_err(|e| e.to_string())?;
         drop(db);
         let _ = BoardUpdatedEvent(BoardUpdatedPayload { board_id: board.id }).emit(&app);
         Ok(board)

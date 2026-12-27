@@ -73,9 +73,9 @@ fn try_short_ascii_path(path: &Path) -> Option<String> {
 /// On Windows without UTF-8 ACP (e.g. CLI/tests under `C:\Users\Andrés\...`),
 /// prefers the 8.3 short ASCII path when available.
 fn usearch_path_str(path: &Path) -> Result<String, DbError> {
-    let raw = path.to_str().ok_or_else(|| {
-        DbError::Integrity(format!("non-UTF8 index path: {}", path.display()))
-    })?;
+    let raw = path
+        .to_str()
+        .ok_or_else(|| DbError::Integrity(format!("non-UTF8 index path: {}", path.display())))?;
     if raw.is_ascii() {
         return Ok(raw.to_string());
     }
@@ -221,20 +221,19 @@ impl VectorStore {
         if let Some(base) = &guard.base_view
             && base.size() > 0
         {
-            let matches = if guard.deleted_keys.is_empty()
-                && guard.delta_keys.is_empty()
-                && filter.is_none()
-            {
-                base.search(query_i8, k)
-            } else {
-                base.filtered_search(query_i8, k, |key| {
-                    if guard.deleted_keys.contains(key) || guard.delta_keys.contains(key) {
-                        return false;
-                    }
-                    filter.is_none_or(|f| f(key))
-                })
-            }
-            .map_err(|e| DbError::Usearch(e.to_string()))?;
+            let matches =
+                if guard.deleted_keys.is_empty() && guard.delta_keys.is_empty() && filter.is_none()
+                {
+                    base.search(query_i8, k)
+                } else {
+                    base.filtered_search(query_i8, k, |key| {
+                        if guard.deleted_keys.contains(key) || guard.delta_keys.contains(key) {
+                            return false;
+                        }
+                        filter.is_none_or(|f| f(key))
+                    })
+                }
+                .map_err(|e| DbError::Usearch(e.to_string()))?;
             for (key, dist) in matches.keys.into_iter().zip(matches.distances) {
                 merged.push((key, dist));
             }

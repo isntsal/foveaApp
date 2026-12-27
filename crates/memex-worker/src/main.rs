@@ -14,7 +14,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
-#[command(name = "memex-worker", about = "Disposable Memex inference & PDFium worker")]
+#[command(
+    name = "memex-worker",
+    about = "Disposable Memex inference & PDFium worker"
+)]
 struct Args {
     #[arg(long)]
     models_dir: PathBuf,
@@ -289,7 +292,11 @@ fn main() -> Result<()> {
             req_id,
             payload: resp,
         };
-        writeln!(out, "{WORKER_FRAME_PREFIX}{}", serde_json::to_string(&framed)?)?;
+        writeln!(
+            out,
+            "{WORKER_FRAME_PREFIX}{}",
+            serde_json::to_string(&framed)?
+        )?;
         out.flush()?;
 
         if should_exit {

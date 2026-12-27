@@ -339,7 +339,10 @@ mod tests {
             req_id: 7,
             payload: WorkerResponse::Ack,
         };
-        let wire = format!("{WORKER_FRAME_PREFIX}{}\n", serde_json::to_string(&env).unwrap());
+        let wire = format!(
+            "{WORKER_FRAME_PREFIX}{}\n",
+            serde_json::to_string(&env).unwrap()
+        );
         let parsed = parse_framed_response(&wire).unwrap().unwrap();
         assert_eq!(parsed.req_id, 7);
         assert!(matches!(parsed.payload, WorkerResponse::Ack));

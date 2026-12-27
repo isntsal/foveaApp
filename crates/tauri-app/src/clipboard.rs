@@ -153,10 +153,7 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
             .unwrap();
 
-        let dest = std::env::temp_dir().join(format!(
-            "fovea_clip_test_{}.png",
-            std::process::id()
-        ));
+        let dest = std::env::temp_dir().join(format!("fovea_clip_test_{}.png", std::process::id()));
         save_image_bytes_or_clipboard_png(Some(&jpg_bytes), &dest).unwrap();
         let decoded = ImageReader::open(&dest)
             .unwrap()

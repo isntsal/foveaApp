@@ -23,7 +23,11 @@ pub fn compute_dominant_rgb(img: &DynamicImage) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-fn encode_webp_resized(rgb: &RgbImage, max_width: u32, out_path: &Path) -> Result<(), IndexerError> {
+fn encode_webp_resized(
+    rgb: &RgbImage,
+    max_width: u32,
+    out_path: &Path,
+) -> Result<(), IndexerError> {
     if out_path.exists() {
         return Ok(());
     }
@@ -57,8 +61,14 @@ pub fn generate_thumbnails(
 ) -> Result<u32, IndexerError> {
     let rgb = img.to_rgb8();
     let dom = compute_dominant_rgb(img);
-    let p256 = cache_dir.join("thumbs").join("256").join(format!("{thumb_key}.webp"));
-    let p640 = cache_dir.join("thumbs").join("640").join(format!("{thumb_key}.webp"));
+    let p256 = cache_dir
+        .join("thumbs")
+        .join("256")
+        .join(format!("{thumb_key}.webp"));
+    let p640 = cache_dir
+        .join("thumbs")
+        .join("640")
+        .join(format!("{thumb_key}.webp"));
     encode_webp_resized(&rgb, 256, &p256)?;
     encode_webp_resized(&rgb, 640, &p640)?;
     Ok(dom)
@@ -93,7 +103,9 @@ pub fn prune_orphan_thumbnails(
             if let Some(age_limit) = min_age
                 && let Ok(meta) = entry.metadata()
                 && let Ok(modified) = meta.modified()
-                && now.duration_since(modified).is_ok_and(|age| age < age_limit)
+                && now
+                    .duration_since(modified)
+                    .is_ok_and(|age| age < age_limit)
             {
                 continue;
             }

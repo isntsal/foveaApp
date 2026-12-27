@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::http::{Method, Request, Response, StatusCode};
 use tauri::UriSchemeResponder;
+use tauri::http::{Method, Request, Response, StatusCode};
 use tokio::sync::Semaphore;
 
 pub const MAX_CONCURRENT_THUMBS: usize = 16;
@@ -58,7 +58,11 @@ pub fn handle_thumb_request(
     responder: UriSchemeResponder,
 ) {
     if request.method() == Method::OPTIONS {
-        responder.respond(build_response(StatusCode::NO_CONTENT, "text/plain", Vec::new()));
+        responder.respond(build_response(
+            StatusCode::NO_CONTENT,
+            "text/plain",
+            Vec::new(),
+        ));
         return;
     }
 
@@ -103,8 +107,14 @@ mod tests {
 
     #[test]
     fn validates_thumb_paths_and_blocks_traversal() {
-        assert_eq!(parse_thumb_path("/256/abc_123-p0.webp"), Some(("256", "abc_123-p0")));
-        assert_eq!(parse_thumb_path("640/deadbeef.webp"), Some(("640", "deadbeef")));
+        assert_eq!(
+            parse_thumb_path("/256/abc_123-p0.webp"),
+            Some(("256", "abc_123-p0"))
+        );
+        assert_eq!(
+            parse_thumb_path("640/deadbeef.webp"),
+            Some(("640", "deadbeef"))
+        );
         assert_eq!(parse_thumb_path("/128/abc.webp"), None);
         assert_eq!(parse_thumb_path("/256/../secret.webp"), None);
         assert_eq!(parse_thumb_path("/256/sub/abc.webp"), None);
@@ -118,7 +128,9 @@ mod tests {
         let resp = build_response(StatusCode::OK, "image/webp", vec![1, 2, 3]);
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
-            resp.headers().get("Cache-Control").and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get("Cache-Control")
+                .and_then(|v| v.to_str().ok()),
             Some("public, max-age=31536000, immutable")
         );
         assert_eq!(

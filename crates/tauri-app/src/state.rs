@@ -106,9 +106,11 @@ pub struct AppState {
 }
 
 fn is_dev_target_binary() -> bool {
-    std::env::current_exe()
-        .ok()
-        .is_some_and(|p| p.to_string_lossy().to_ascii_lowercase().contains(r"\target\"))
+    std::env::current_exe().ok().is_some_and(|p| {
+        p.to_string_lossy()
+            .to_ascii_lowercase()
+            .contains(r"\target\")
+    })
 }
 
 fn env_path_pair(primary: &str, legacy: &str) -> Option<PathBuf> {
@@ -228,14 +230,15 @@ impl AppState {
         });
         let cache_dir = data_dir.join("cache");
         let clips_dir = data_dir.join("clips");
-        let models_dir = env_path_pair("FOVEA_MODELS_DIR", "MEMEX_MODELS_DIR").unwrap_or_else(|| {
-            let dev_models = local_dev_root().join("models");
-            if dev_mode && dev_models.exists() {
-                dev_models
-            } else {
-                local_appdata_fovea("models")
-            }
-        });
+        let models_dir =
+            env_path_pair("FOVEA_MODELS_DIR", "MEMEX_MODELS_DIR").unwrap_or_else(|| {
+                let dev_models = local_dev_root().join("models");
+                if dev_mode && dev_models.exists() {
+                    dev_models
+                } else {
+                    local_appdata_fovea("models")
+                }
+            });
         let manifest_url = std::env::var("FOVEA_MANIFEST_URL")
             .unwrap_or_else(|_| DEFAULT_MANIFEST_URL.to_string());
         let pdfium_dll = default_pdfium_dll();
