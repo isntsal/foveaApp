@@ -154,13 +154,12 @@ impl SiglipTextEncoder {
         let trimmed = query.trim().to_lowercase();
         // SigLIP 2 text tower was trained with the canonical "this is a photo of {}." prompt
         // template, which substantially improves short zero-shot visual queries in EN & ES.
-        let prompt = if trimmed.starts_with("this is a photo of ")
-            || trimmed.starts_with("a photo of ")
-        {
-            trimmed
-        } else {
-            format!("this is a photo of {trimmed}.")
-        };
+        let prompt =
+            if trimmed.starts_with("this is a photo of ") || trimmed.starts_with("a photo of ") {
+                trimmed
+            } else {
+                format!("this is a photo of {trimmed}.")
+            };
         let mut opts = EncodeOptions::default();
         opts.add_special_tokens = false;
         let enc = self
@@ -186,9 +185,9 @@ impl SiglipTextEncoder {
         let outputs = self
             .session
             .run(ort::inputs![self.input_name.as_str() => tensor])?;
-        let val = outputs
-            .get(self.output_name.as_str())
-            .ok_or_else(|| InferenceError::Contract(format!("missing output {}", self.output_name)))?;
+        let val = outputs.get(self.output_name.as_str()).ok_or_else(|| {
+            InferenceError::Contract(format!("missing output {}", self.output_name))
+        })?;
         extract_unit_embedding(val, self.output_dtype == TensorElementType::Float16)
     }
 }
@@ -256,9 +255,9 @@ impl SiglipVisionEncoder {
             self.session
                 .run(ort::inputs![self.input_name.as_str() => tensor])?
         };
-        let val = outputs
-            .get(self.output_name.as_str())
-            .ok_or_else(|| InferenceError::Contract(format!("missing output {}", self.output_name)))?;
+        let val = outputs.get(self.output_name.as_str()).ok_or_else(|| {
+            InferenceError::Contract(format!("missing output {}", self.output_name))
+        })?;
         extract_unit_embedding(val, out_is_f16)
     }
 

@@ -46,16 +46,66 @@ pub struct VectorStore {
     inner: RwLock<VectorInner>,
 }
 
+#[cfg(windows)]
+fn try_short_ascii_path(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+    if written == 0 || written as usize >= buf.len() {
+        return None;
+    }
+    let s = String::from_utf16(&buf[..written as usize]).ok()?;
+    s.is_ascii().then_some(s)
+}
+
+/// Converts a filesystem path into a C-safe string for `usearch`.
+/// On Windows without UTF-8 ACP (e.g. CLI/tests under `C:\Users\Andrés\...`),
+/// prefers the 8.3 short ASCII path when available.
+fn usearch_path_str(path: &Path) -> Result<String, DbError> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| DbError::Integrity(format!("non-UTF8 index path: {}", path.display())))?;
+    if raw.is_ascii() {
+        return Ok(raw.to_string());
+    }
+    #[cfg(windows)]
+    {
+        if let Some(short) = try_short_ascii_path(path) {
+            return Ok(short);
+        }
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+            && let Some(short_parent) = try_short_ascii_path(parent)
+            && let Some(name_s) = name.to_str()
+            && name_s.is_ascii()
+        {
+            return Ok(PathBuf::from(short_parent)
+                .join(name_s)
+                .to_string_lossy()
+                .into_owned());
+        }
+    }
+    Ok(raw.to_string())
+}
+
 impl VectorStore {
     pub fn open(main_path: impl Into<PathBuf>) -> Result<Self, DbError> {
         let main_path = main_path.into();
         let base_view = if main_path.exists() {
             let idx =
                 Index::new(&default_options()).map_err(|e| DbError::Usearch(e.to_string()))?;
-            let path_str = main_path.to_str().ok_or_else(|| {
-                DbError::Integrity(format!("non-UTF8 index path: {}", main_path.display()))
-            })?;
-            idx.view(path_str)
+            let path_str = usearch_path_str(&main_path)?;
+            idx.view(&path_str)
                 .map_err(|e| DbError::Usearch(e.to_string()))?;
             Some(idx)
         } else {
@@ -171,20 +221,19 @@ impl VectorStore {
         if let Some(base) = &guard.base_view
             && base.size() > 0
         {
-            let matches = if guard.deleted_keys.is_empty()
-                && guard.delta_keys.is_empty()
-                && filter.is_none()
-            {
-                base.search(query_i8, k)
-            } else {
-                base.filtered_search(query_i8, k, |key| {
-                    if guard.deleted_keys.contains(key) || guard.delta_keys.contains(key) {
-                        return false;
-                    }
-                    filter.is_none_or(|f| f(key))
-                })
-            }
-            .map_err(|e| DbError::Usearch(e.to_string()))?;
+            let matches =
+                if guard.deleted_keys.is_empty() && guard.delta_keys.is_empty() && filter.is_none()
+                {
+                    base.search(query_i8, k)
+                } else {
+                    base.filtered_search(query_i8, k, |key| {
+                        if guard.deleted_keys.contains(key) || guard.delta_keys.contains(key) {
+                            return false;
+                        }
+                        filter.is_none_or(|f| f(key))
+                    })
+                }
+                .map_err(|e| DbError::Usearch(e.to_string()))?;
             for (key, dist) in matches.keys.into_iter().zip(matches.distances) {
                 merged.push((key, dist));
             }
@@ -230,11 +279,9 @@ impl VectorStore {
                     .add(*key, vec_i8)
                     .map_err(|e| DbError::Usearch(e.to_string()))?;
             }
-            let next_str = next_path.to_str().ok_or_else(|| {
-                DbError::Integrity(format!("non-UTF8 temp index path: {}", next_path.display()))
-            })?;
+            let next_str = usearch_path_str(&next_path)?;
             next_idx
-                .save(next_str)
+                .save(&next_str)
                 .map_err(|e| DbError::Usearch(e.to_string()))?;
             drop(next_idx);
         }
@@ -254,10 +301,8 @@ impl VectorStore {
             fs::rename(&next_path, &self.main_path)?;
             let idx =
                 Index::new(&default_options()).map_err(|e| DbError::Usearch(e.to_string()))?;
-            let path_str = self.main_path.to_str().ok_or_else(|| {
-                DbError::Integrity(format!("non-UTF8 index path: {}", self.main_path.display()))
-            })?;
-            idx.view(path_str)
+            let path_str = usearch_path_str(&self.main_path)?;
+            idx.view(&path_str)
                 .map_err(|e| DbError::Usearch(e.to_string()))?;
             guard.base_view = Some(idx);
         }
@@ -275,6 +320,38 @@ impl VectorStore {
             .write()
             .map_err(|_| DbError::Integrity("vector store lock poisoned".into()))?;
         guard.base_view = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn opens_and_compacts_under_accented_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let accented = tmp.path().join("Andrés_índice");
+        fs::create_dir_all(&accented)?;
+        let idx_path = accented.join("main.usearch");
+
+        let mut vec = [0i8; EMBEDDING_DIM];
+        vec[3] = 127;
+
+        let store = VectorStore::open(&idx_path)?;
+        let key_str = usearch_path_str(&idx_path)?;
+        let can_open_in_env = key_str.is_ascii();
+        if can_open_in_env {
+            store.compact_from_pairs(&[(42, vec)])?;
+            assert_eq!(store.base_len()?, 1);
+            store.close_view()?;
+
+            let reopened = VectorStore::open(&idx_path)?;
+            assert_eq!(reopened.base_len()?, 1);
+            let hits = reopened.search(&vec, 1, None)?;
+            assert_eq!(hits[0].0, 42);
+        }
         Ok(())
     }
 }

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 pub const EMBEDDING_DIM: usize = 768;
+pub const WORKER_FRAME_PREFIX: &str = "\x1eFOVEA_JSON:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -184,11 +185,22 @@ pub struct IndexedUnitData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerRequestEnvelope {
+    pub req_id: u64,
+    pub payload: WorkerRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerResponseEnvelope {
+    pub req_id: u64,
+    pub payload: WorkerResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum WorkerResponse {
     TextEmbedding {
         vec_int8: Vec<i8>,
-        vec_f32: Vec<f32>,
     },
     ImageEmbedding {
         vec_int8: Vec<i8>,

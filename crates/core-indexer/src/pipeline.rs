@@ -1,5 +1,5 @@
 use crate::IndexerError;
-use crate::ntfs::{blake3_hex, open_shared_readonly};
+use crate::ntfs::{blake3_hex, open_shared_readonly_with_retry};
 use crate::worker_client::WorkerClient;
 use core_db::store::DEFAULT_SPACE_ID;
 use core_db::{CommitUnitInput, MemexDb, PendingJob};
@@ -8,6 +8,57 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const BOUNDED_BATCH_CAPACITY: usize = 4;
+pub const MAX_TEXT_INDEX_BYTES: u64 = 256 * 1024;
+const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+
+fn utf8_seq_len(lead: u8) -> Option<usize> {
+    if lead < 0x80 {
+        Some(1)
+    } else if (0xC0..0xE0).contains(&lead) {
+        Some(2)
+    } else if (0xE0..0xF0).contains(&lead) {
+        Some(3)
+    } else if (0xF0..0xF8).contains(&lead) {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+fn truncate_incomplete_utf8_tail(bytes: &mut Vec<u8>) {
+    if bytes.is_empty() {
+        return;
+    }
+    let mut cont = 0usize;
+    while cont < 3 && cont < bytes.len() && (bytes[bytes.len() - 1 - cont] & 0xC0) == 0x80 {
+        cont += 1;
+    }
+    let Some(lead_idx) = bytes.len().checked_sub(cont + 1) else {
+        return;
+    };
+    if let Some(expected) = utf8_seq_len(bytes[lead_idx])
+        && expected > cont + 1
+    {
+        bytes.truncate(lead_idx);
+    }
+}
+
+/// Read up to `MAX_TEXT_INDEX_BYTES` of a text/code asset without loading huge dumps
+/// into `tauri-app.exe`. Returns an empty string for disguised binaries containing NUL.
+pub fn read_bounded_utf8_text(path: &Path) -> Result<String, IndexerError> {
+    let f = open_shared_readonly_with_retry(path)?;
+    let mut bytes = Vec::new();
+    f.take(MAX_TEXT_INDEX_BYTES + 1).read_to_end(&mut bytes)?;
+    let sniff_len = bytes.len().min(BINARY_SNIFF_BYTES);
+    if bytes[..sniff_len].contains(&0) {
+        return Ok(String::new());
+    }
+    if (bytes.len() as u64) > MAX_TEXT_INDEX_BYTES {
+        bytes.truncate(MAX_TEXT_INDEX_BYTES as usize);
+        truncate_incomplete_utf8_tail(&mut bytes);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct DrainStats {
@@ -61,10 +112,7 @@ pub fn execute_job(
 
     match job.kind {
         AssetKind::Text => {
-            let mut f = open_shared_readonly(&full_path)?;
-            let mut bytes = Vec::new();
-            f.read_to_end(&mut bytes)?;
-            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let text = read_bounded_utf8_text(&full_path)?;
             Ok(ProcessedJob::Text { text })
         }
         AssetKind::Image => {
@@ -224,4 +272,35 @@ pub fn drain_pending_jobs(
         }
     }
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn bounded_text_truncates_on_utf8_boundary_and_skips_binary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let utf8_path = tmp.path().join("huge.sql");
+        // Prefix 256 KiB - 1 ASCII byte + 2-byte 'á' + trailing text so the cap splits 'á'.
+        let mut payload = vec![b'a'; (MAX_TEXT_INDEX_BYTES as usize) - 1];
+        payload.extend_from_slice("áñ trailing dump bytes".as_bytes());
+        payload.extend(std::iter::repeat_n(b'z', 64 * 1024));
+        fs::write(&utf8_path, &payload)?;
+
+        let out = read_bounded_utf8_text(&utf8_path)?;
+        assert!(out.len() <= MAX_TEXT_INDEX_BYTES as usize);
+        assert_eq!(out.len(), (MAX_TEXT_INDEX_BYTES as usize) - 1);
+        assert!(!out.contains('\u{FFFD}'));
+
+        let bin_path = tmp.path().join("fake.txt");
+        let mut bin = vec![b'x'; 128];
+        bin[42] = 0;
+        fs::write(&bin_path, &bin)?;
+        assert!(read_bounded_utf8_text(&bin_path)?.is_empty());
+        Ok(())
+    }
 }

@@ -240,7 +240,8 @@ export class SpatialCanvasEngine {
       chars: [
         [" ", "~"],
         ["\u00a0", "\u00ff"],
-        ["\u2026", "\u2026"],
+        ["\u2010", "\u2027"],
+        ["\u20ac", "\u20ac"],
       ],
     });
     this.fontInstalled = true;
@@ -622,9 +623,9 @@ export class SpatialCanvasEngine {
       slot.divider.tint = this.palette.border;
 
       if (slot.lastTitle !== card.title || slot.lastWidth !== card.w) {
-        const maxChars = Math.max(10, Math.floor((card.w - 16) / 7.8));
+        const maxChars = Math.max(10, Math.floor((card.w - 16) / 8.1));
         const suffix = card.kind === "pdf" ? ` p.${card.unitIndex + 1}` : "";
-        slot.caption.text = truncateLabel(card.title, maxChars - suffix.length) + suffix;
+        slot.caption.text = truncateLabel(card.title, Math.max(4, maxChars - suffix.length)) + suffix;
         slot.lastTitle = card.title;
         slot.lastWidth = card.w;
         slot.lastHeight = card.h;

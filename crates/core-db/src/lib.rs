@@ -2,9 +2,7 @@ pub mod schema;
 pub mod store;
 pub mod vector;
 
-pub use store::{
-    AssetInput, AssetRecord, CommitUnitInput, MemexDb, PendingJob, ReconcileOutcome,
-};
+pub use store::{AssetInput, AssetRecord, CommitUnitInput, MemexDb, PendingJob, ReconcileOutcome};
 pub use vector::{DELTA_COMPACT_THRESHOLD, VectorStore};
 
 use thiserror::Error;

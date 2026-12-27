@@ -724,7 +724,9 @@ fn run_ocr_probe(
 
 fn synthetic_clustered_i8(seed: usize, anchors: &[[f32; EMBEDDING_DIM]]) -> [i8; EMBEDDING_DIM] {
     let base = &anchors[seed % anchors.len()];
-    let mut state = (seed as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mut state = (seed as u64)
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     let mut v = [0.0f32; EMBEDDING_DIM];
     let mut norm_sq = 0.0f64;
     for (dst, &b) in v.iter_mut().zip(base.iter()) {
@@ -788,14 +790,38 @@ fn run_gate2_bench(
         OcrDevice::Cpu
     };
 
-    println!("[GATE2] worker={} ocr_device={}", worker_exe.display(), ocr_device.as_arg());
+    println!(
+        "[GATE2] worker={} ocr_device={}",
+        worker_exe.display(),
+        ocr_device.as_arg()
+    );
 
     let anchors = build_anchors(64);
     let domains = [
-        ("dark_code", AssetKind::Image, "png", "dark mode rust code screenshot DirectMLExecutionProvider captura código"),
-        ("diagram", AssetKind::Image, "png", "software architecture diagram NTFS watcher SQLite WAL diagrama bloques"),
-        ("pdf_page", AssetKind::Pdf, "pdf", "technical specification PDF page vector diagram trazado vectorial"),
-        ("note", AssetKind::Text, "md", "markdown engineering note benchmark latency optimización memoria"),
+        (
+            "dark_code",
+            AssetKind::Image,
+            "png",
+            "dark mode rust code screenshot DirectMLExecutionProvider captura código",
+        ),
+        (
+            "diagram",
+            AssetKind::Image,
+            "png",
+            "software architecture diagram NTFS watcher SQLite WAL diagrama bloques",
+        ),
+        (
+            "pdf_page",
+            AssetKind::Pdf,
+            "pdf",
+            "technical specification PDF page vector diagram trazado vectorial",
+        ),
+        (
+            "note",
+            AssetKind::Text,
+            "md",
+            "markdown engineering note benchmark latency optimización memoria",
+        ),
     ];
 
     // 1. 100k hybrid search & rebuild benchmark.
@@ -811,8 +837,8 @@ fn run_gate2_bench(
         use std::io::{BufRead, BufReader, Read};
         let bin_path = cdir.join("stress_100k.bin");
         let meta_path = cdir.join("stress_100k_meta.jsonl");
-        let mut fbin = fs::File::open(&bin_path)
-            .with_context(|| format!("missing {}", bin_path.display()))?;
+        let mut fbin =
+            fs::File::open(&bin_path).with_context(|| format!("missing {}", bin_path.display()))?;
         let mut raw = Vec::new();
         fbin.read_to_end(&mut raw)?;
         let available = raw.len() / EMBEDDING_DIM;
@@ -862,7 +888,10 @@ fn run_gate2_bench(
             (rel, kind, snippet, synthetic_clustered_i8(i, &anchors))
         }
     })?;
-    println!("[GATE2] SQLite bulk insert ({base_count}) took {:.2}s", t_ins.elapsed().as_secs_f64());
+    println!(
+        "[GATE2] SQLite bulk insert ({base_count}) took {:.2}s",
+        t_ins.elapsed().as_secs_f64()
+    );
 
     let t_build = Instant::now();
     let built = db.rebuild_vector_index()?;
@@ -932,7 +961,12 @@ fn run_gate2_bench(
     // Warmup 5 queries.
     for i in 0..5 {
         let qv = synthetic_clustered_i8(i, &anchors);
-        let _ = db.search_hybrid(queries[i % queries.len()], Some(&qv), &SearchFilter::default(), 20)?;
+        let _ = db.search_hybrid(
+            queries[i % queries.len()],
+            Some(&qv),
+            &SearchFilter::default(),
+            20,
+        )?;
     }
     let mut query_lats = Vec::with_capacity(50);
     let mut lex_lats = Vec::with_capacity(50);
@@ -974,8 +1008,13 @@ fn run_gate2_bench(
     let t_reb = Instant::now();
     let rebuilt_count = db.rebuild_vector_index()?;
     let usearch_rebuild_ms = t_reb.elapsed().as_secs_f64() * 1000.0;
-    anyhow::ensure!(rebuilt_count == vector_count, "expected {vector_count} rebuilt, got {rebuilt_count}");
-    println!("[GATE2] rebuilt main.usearch ({rebuilt_count} vecs) from SQLite in {usearch_rebuild_ms:.1} ms");
+    anyhow::ensure!(
+        rebuilt_count == vector_count,
+        "expected {vector_count} rebuilt, got {rebuilt_count}"
+    );
+    println!(
+        "[GATE2] rebuilt main.usearch ({rebuilt_count} vecs) from SQLite in {usearch_rebuild_ms:.1} ms"
+    );
     let sqlite_integrity_ok = db.integrity_check()?;
     drop(db);
     drop(stress_dir);
@@ -993,7 +1032,10 @@ fn run_gate2_bench(
     let pdf_src = corpus_dir.join("pdfs").join("architecture_diagrams.pdf");
     let pdf_dst = watch_dir.join("architecture_diagrams.pdf");
     fs::copy(&pdf_src, &pdf_dst)?;
-    fs::write(watch_dir.join("notes.md"), "Memex notas técnicas búsqueda híbrida en Windows")?;
+    fs::write(
+        watch_dir.join("notes.md"),
+        "Memex notas técnicas búsqueda híbrida en Windows",
+    )?;
 
     let mut worker = WorkerClient::new(WorkerConfig {
         worker_exe,
@@ -1011,11 +1053,20 @@ fn run_gate2_bench(
     let _ = reconcile_directory_diff(&e2e_db, e2e_root, &watch_dir, now_ms())?;
     let drain = drain_pending_jobs(&e2e_db, &cache_dir, &mut worker, now_ms())?;
     println!("[GATE2] E2E initial drain: {drain:?}");
-    anyhow::ensure!(drain.failed == 0 && drain.images_indexed == 1 && drain.pdfs_indexed == 1 && drain.text_indexed == 1);
+    anyhow::ensure!(
+        drain.failed == 0
+            && drain.images_indexed == 1
+            && drain.pdfs_indexed == 1
+            && drain.text_indexed == 1
+    );
 
-    let orig_asset = e2e_db.get_asset_by_rel_path(e2e_root, "sample_code.png")?.context("missing sample_code.png")?;
+    let orig_asset = e2e_db
+        .get_asset_by_rel_path(e2e_root, "sample_code.png")?
+        .context("missing sample_code.png")?;
     let orig_units = e2e_db.unit_ids_for_asset(orig_asset.id)?;
-    let pdf_asset = e2e_db.get_asset_by_rel_path(e2e_root, "architecture_diagrams.pdf")?.context("missing pdf")?;
+    let pdf_asset = e2e_db
+        .get_asset_by_rel_path(e2e_root, "architecture_diagrams.pdf")?
+        .context("missing pdf")?;
     let pdf_units = e2e_db.unit_ids_for_asset(pdf_asset.id)?;
     let pdf_multimodal_ok = pdf_units.len() == 3;
 
@@ -1039,7 +1090,9 @@ fn run_gate2_bench(
         blake3_hash: id.blake3_hash,
     })?;
     let _ = drain_pending_jobs(&e2e_db, &cache_dir, &mut worker, t_move + 10)?;
-    let moved_asset = e2e_db.get_asset_by_rel_path(e2e_root, "moved/renamed_code.png")?.context("missing moved asset")?;
+    let moved_asset = e2e_db
+        .get_asset_by_rel_path(e2e_root, "moved/renamed_code.png")?
+        .context("missing moved asset")?;
     let moved_units = e2e_db.unit_ids_for_asset(moved_asset.id)?;
     let rename_move_gpu_calls = worker.calls_count - calls_before_move;
     let rename_move_preserved_unit = matches!(outcome, ReconcileOutcome::ReconciledMove { .. })
@@ -1067,9 +1120,8 @@ fn run_gate2_bench(
     let integrity_after_crash = reopened.integrity_check()?;
     let pending_after_crash = reopened.pending_jobs(10, now_ms())?;
     let crash_drain = drain_pending_jobs(&reopened, &cache_dir, &mut worker, now_ms())?;
-    let crash_recovery_ok = integrity_after_crash
-        && pending_after_crash.len() == 1
-        && crash_drain.text_indexed == 1;
+    let crash_recovery_ok =
+        integrity_after_crash && pending_after_crash.len() == 1 && crash_drain.text_indexed == 1;
     drop(reopened);
 
     // Shutdown worker cleanly and verify idle CLI RAM < 25 MB.
@@ -1103,18 +1155,38 @@ fn run_gate2_bench(
     fs::write(json_out, serde_json::to_string_pretty(&report)?)?;
 
     println!("\n=== GATE 2 SUMMARY ===");
-    println!("Vectors: {} ({base_count} mmap + {delta_count} delta)", report.vector_count);
+    println!(
+        "Vectors: {} ({base_count} mmap + {delta_count} delta)",
+        report.vector_count
+    );
     println!(
         "Hybrid query (50 EN/ES): mean={:.2} ms  p50={:.2} ms  p95={:.2} ms  (target < 15 ms)",
-        report.hybrid_latency_ms.mean_ms, report.hybrid_latency_ms.p50_ms, report.hybrid_latency_ms.p95_ms
+        report.hybrid_latency_ms.mean_ms,
+        report.hybrid_latency_ms.p50_ms,
+        report.hybrid_latency_ms.p95_ms
     );
-    println!("Rebuild main.usearch:    {:.1} ms (0 GPU)", report.usearch_rebuild_ms);
+    println!(
+        "Rebuild main.usearch:    {:.1} ms (0 GPU)",
+        report.usearch_rebuild_ms
+    );
     println!("SQLite integrity_check:  {}", report.sqlite_integrity_ok);
-    println!("Rename/Move preserved:   {} (gpu_calls={})", report.rename_move_preserved_unit, report.rename_move_gpu_calls);
+    println!(
+        "Rename/Move preserved:   {} (gpu_calls={})",
+        report.rename_move_preserved_unit, report.rename_move_gpu_calls
+    );
     println!("Crash recovery OK:       {}", report.crash_recovery_ok);
-    println!("PDF multimodal OK:       {} (3/3 pages)", report.pdf_multimodal_ok);
-    println!("Worker peak RAM:         {:.2} MB (target < 1200 MB)", report.worker_peak_private_mb);
-    println!("CLI idle RAM (5s):       private={:.2} MB  working_set={:.2} MB (target < 25 MB)", report.cli_idle_private_mb, report.cli_idle_working_set_mb);
+    println!(
+        "PDF multimodal OK:       {} (3/3 pages)",
+        report.pdf_multimodal_ok
+    );
+    println!(
+        "Worker peak RAM:         {:.2} MB (target < 1200 MB)",
+        report.worker_peak_private_mb
+    );
+    println!(
+        "CLI idle RAM (5s):       private={:.2} MB  working_set={:.2} MB (target < 25 MB)",
+        report.cli_idle_private_mb, report.cli_idle_working_set_mb
+    );
     println!("[SAVED] {}", json_out.display());
     Ok(())
 }
@@ -1149,14 +1221,32 @@ fn run_verify_pruned(models_dir: &Path, pruned_dir: &Path, corpus_dir: &Path) ->
             }
         }
         let ls = latency_stats(&lats);
-        let en = evaluate_retrieval(&manifest.queries, &qvecs, &manifest.assets, &img_vecs, Some("en"));
-        let es = evaluate_retrieval(&manifest.queries, &qvecs, &manifest.assets, &img_vecs, Some("es"));
+        let en = evaluate_retrieval(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            Some("en"),
+        );
+        let es = evaluate_retrieval(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            Some("es"),
+        );
         let all = evaluate_retrieval(&manifest.queries, &qvecs, &manifest.assets, &img_vecs, None);
         println!(
             "[VERIFY {label}] mean={:.2} ms p50={:.2} ms p95={:.2} ms | RAM={:.2} MB | EN R@1={:.1}% ES R@1={:.1}% ALL R@1={:.1}% R@5={:.1}% MRR={:.3}",
-            ls.mean_ms, ls.p50_ms, ls.p95_ms, load_mb,
-            en.recall_at_1 * 100.0, es.recall_at_1 * 100.0,
-            all.recall_at_1 * 100.0, all.recall_at_5 * 100.0, all.mrr
+            ls.mean_ms,
+            ls.p50_ms,
+            ls.p95_ms,
+            load_mb,
+            en.recall_at_1 * 100.0,
+            es.recall_at_1 * 100.0,
+            all.recall_at_1 * 100.0,
+            all.recall_at_5 * 100.0,
+            all.mrr
         );
         drop(tenc);
         compact_process_heaps();
@@ -1194,11 +1284,7 @@ fn run_verify_phase4(
     .map(|f| fs::metadata(baseline_dir.join(f)).map_or(0, |m| m.len()))
     .sum();
 
-    let eval_pair = |label: &str,
-                     text_p: &Path,
-                     tok_p: &Path,
-                     vis_p: &Path|
-     -> serde_json::Value {
+    let eval_pair = |label: &str, text_p: &Path, tok_p: &Path, vis_p: &Path| -> serde_json::Value {
         let bundle_bytes = fs::metadata(text_p).map_or(0, |m| m.len())
             + fs::metadata(tok_p).map_or(0, |m| m.len())
             + fs::metadata(vis_p).map_or(0, |m| m.len())
@@ -1235,17 +1321,35 @@ fn run_verify_phase4(
             drop(tenc);
             compact_process_heaps();
 
-            let en = evaluate_retrieval(&manifest.queries, &qvecs, &manifest.assets, &img_vecs, Some("en"));
-            let es = evaluate_retrieval(&manifest.queries, &qvecs, &manifest.assets, &img_vecs, Some("es"));
-            let all = evaluate_retrieval(&manifest.queries, &qvecs, &manifest.assets, &img_vecs, None);
+            let en = evaluate_retrieval(
+                &manifest.queries,
+                &qvecs,
+                &manifest.assets,
+                &img_vecs,
+                Some("en"),
+            );
+            let es = evaluate_retrieval(
+                &manifest.queries,
+                &qvecs,
+                &manifest.assets,
+                &img_vecs,
+                Some("es"),
+            );
+            let all =
+                evaluate_retrieval(&manifest.queries, &qvecs, &manifest.assets, &img_vecs, None);
             let vl = latency_stats(&vis_lats);
             let tl = latency_stats(&txt_lats);
             println!(
                 "[PHASE4 {label}] size={:.1}MiB | vis={:.1}ms (p95 {:.1}) | txt={:.1}ms | EN R@1={:.1}% ES R@1={:.1}% ALL R@1={:.1}% R@5={:.1}% MRR={:.3}",
                 bundle_bytes as f64 / 1_048_576.0,
-                vl.mean_ms, vl.p95_ms, tl.mean_ms,
-                en.recall_at_1 * 100.0, es.recall_at_1 * 100.0,
-                all.recall_at_1 * 100.0, all.recall_at_5 * 100.0, all.mrr
+                vl.mean_ms,
+                vl.p95_ms,
+                tl.mean_ms,
+                en.recall_at_1 * 100.0,
+                es.recall_at_1 * 100.0,
+                all.recall_at_1 * 100.0,
+                all.recall_at_5 * 100.0,
+                all.mrr
             );
             Ok(serde_json::json!({
                 "label": label,
@@ -1378,11 +1482,23 @@ fn run_build_manifest(
     out: &Path,
 ) -> Result<()> {
     let entries = [
-        ("text_model", "text_model_pruned_int8.onnx", "Text encoder (EN/ES/Code INT8)"),
+        (
+            "text_model",
+            "text_model_pruned_int8.onnx",
+            "Text encoder (EN/ES/Code INT8)",
+        ),
         ("tokenizer", "tokenizer_pruned.json", "Pruned 50k tokenizer"),
         ("vision_model", vision_file, "Visual encoder (DirectML)"),
-        ("ocr_det", "pp-ocrv5_mobile_det.onnx", "OCR detector (PP-OCRv5)"),
-        ("ocr_rec", "latin_pp-ocrv5_mobile_rec.onnx", "OCR recognizer (Latin EN/ES)"),
+        (
+            "ocr_det",
+            "pp-ocrv5_mobile_det.onnx",
+            "OCR detector (PP-OCRv5)",
+        ),
+        (
+            "ocr_rec",
+            "latin_pp-ocrv5_mobile_rec.onnx",
+            "OCR recognizer (Latin EN/ES)",
+        ),
         ("ocr_dict", "ppocrv5_latin_dict.txt", "OCR character table"),
     ];
     let mut artifacts = Vec::new();

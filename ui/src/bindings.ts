@@ -30,6 +30,10 @@ export const commands = {
 	 * (Zero-Lock-In: files stay where they are on disk).
 	 */
 	pickFilesAndAdd: (pinBoardId: number | null, lang: string | null, options?: InvokeOptions) => typedError<ImportPathsResult | null, string>(__TAURI_INVOKE("pick_files_and_add", { pinBoardId, lang }, options)),
+	/**
+	 * Programmatic IPC helper to attach a watched folder directly by path
+	 * (UI uses `pick_folder_and_add` / `import_paths`).
+	 */
 	addWatchedFolder: (path: string, options?: InvokeOptions) => typedError<WatchedRootInfo, string>(__TAURI_INVOKE("add_watched_folder", { path }, options)),
 	removeWatchedFolder: (rootId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("remove_watched_folder", { rootId }, options)),
 	setGlobalShortcut: (shortcut: string, options?: InvokeOptions) => typedError<string, string>(__TAURI_INVOKE("set_global_shortcut", { shortcut }, options)),

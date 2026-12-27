@@ -158,7 +158,15 @@ pub fn check_local_models(models_dir: &Path, manifest_url: &str) -> ModelSetupSt
             } else {
                 len > 0
             };
-            (true, size_ok, if has_manifest { len.min(art.size_bytes) } else { art.size_bytes })
+            (
+                true,
+                size_ok,
+                if has_manifest {
+                    len.min(art.size_bytes)
+                } else {
+                    art.size_bytes
+                },
+            )
         } else if alt_vision_ok {
             (true, true, art.size_bytes)
         } else {
@@ -323,7 +331,10 @@ where
                 }
 
                 let mut out = if append {
-                    OpenOptions::new().create(true).append(true).open(&part_path)?
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&part_path)?
                 } else {
                     File::create(&part_path)?
                 };
@@ -510,7 +521,10 @@ mod tests {
         let status = download_manifest_resumable(&manifest, tmp.path(), &cancel, |_| {}).unwrap();
         handle.join().unwrap();
         assert!(status.ready);
-        assert_eq!(sha256_file(&tmp.path().join("dummy.bin")).unwrap(), expected_sha);
+        assert_eq!(
+            sha256_file(&tmp.path().join("dummy.bin")).unwrap(),
+            expected_sha
+        );
         assert!(!part.exists());
     }
 

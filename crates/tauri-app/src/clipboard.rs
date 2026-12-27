@@ -109,9 +109,15 @@ pub fn save_image_bytes_or_clipboard_png(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     if let Some(bytes) = raw_bytes {
-        let img = ImageReader::new(Cursor::new(bytes))
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16_384);
+        limits.max_image_height = Some(16_384);
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        let mut reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
-            .map_err(|e| format!("could not detect image format: {e}"))?
+            .map_err(|e| format!("could not detect image format: {e}"))?;
+        reader.limits(limits);
+        let img = reader
             .decode()
             .map_err(|e| format!("could not decode pasted image: {e}"))?;
         img.save_with_format(dest, image::ImageFormat::Png)
@@ -147,10 +153,7 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
             .unwrap();
 
-        let dest = std::env::temp_dir().join(format!(
-            "fovea_clip_test_{}.png",
-            std::process::id()
-        ));
+        let dest = std::env::temp_dir().join(format!("fovea_clip_test_{}.png", std::process::id()));
         save_image_bytes_or_clipboard_png(Some(&jpg_bytes), &dest).unwrap();
         let decoded = ImageReader::open(&dest)
             .unwrap()

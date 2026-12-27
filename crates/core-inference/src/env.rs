@@ -40,7 +40,10 @@ pub fn build_cpu_session(path: &Path, intra_threads: usize) -> Result<Session, I
 /// DirectML session with silent fallback to CPU (no `.error_on_failure()`),
 /// memory pattern disabled, parallel execution disabled, CPU arena disabled,
 /// and loaded exclusively from disk via `.commit_from_file`.
-pub fn build_directml_session(path: &Path, intra_threads: usize) -> Result<Session, InferenceError> {
+pub fn build_directml_session(
+    path: &Path,
+    intra_threads: usize,
+) -> Result<Session, InferenceError> {
     let env = shared_ort_env()?;
     let builder = Session::builder(&env)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
@@ -56,8 +59,8 @@ pub fn build_directml_session(path: &Path, intra_threads: usize) -> Result<Sessi
     ])?;
 
     #[cfg(not(target_os = "windows"))]
-    let mut builder =
-        builder.with_execution_providers([ep::CPU::default().with_arena_allocator(false).build()])?;
+    let mut builder = builder
+        .with_execution_providers([ep::CPU::default().with_arena_allocator(false).build()])?;
 
     Ok(builder.commit_from_file(path)?)
 }

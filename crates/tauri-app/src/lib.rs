@@ -9,9 +9,8 @@ use commands::{
     delete_board, dismiss_canvas, dismiss_spotlight, get_app_status, get_board_detail,
     get_model_status, get_unit_detail, import_paths, inspect_clipboard, list_boards, open_canvas,
     open_spotlight, open_unit, pick_files_and_add, pick_folder_and_add, pin_unit_to_board,
-    populate_board_from_index,
-    quit_app, remove_board_node, remove_watched_folder, rename_board, reveal_unit,
-    save_clipboard_image_and_index, search_assets, search_by_clipboard_image,
+    populate_board_from_index, quit_app, remove_board_node, remove_watched_folder, rename_board,
+    reveal_unit, save_clipboard_image_and_index, search_assets, search_by_clipboard_image,
     search_by_image_bytes, search_by_image_path, set_global_shortcut, spawn_background_drain,
     start_model_download, update_board_node_note, update_board_nodes_layout,
 };
@@ -306,6 +305,9 @@ pub fn run() {
                     .and_then(|db| db.list_roots_with_counts().ok())
                     .unwrap_or_default();
                 for r in roots {
+                    if boot_state.exiting.load(Ordering::Relaxed) {
+                        break;
+                    }
                     if r.enabled {
                         let dir = PathBuf::from(&r.path);
                         if dir.is_dir() {
@@ -316,7 +318,44 @@ pub fn run() {
                                 dir,
                             );
                         }
+                    } else {
+                        let rels = boot_state
+                            .db
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.list_active_rel_paths_for_root(r.id).ok())
+                            .unwrap_or_default();
+                        let root_path = PathBuf::from(&r.path);
+                        let mut missing_rels = Vec::new();
+                        for rel in rels {
+                            let full = root_path.join(rel.replace('/', "\\"));
+                            let volume_present = full.ancestors().last().is_none_or(|a| a.exists());
+                            if volume_present && !full.is_file() {
+                                missing_rels.push(rel);
+                            }
+                        }
+                        if !missing_rels.is_empty()
+                            && let Ok(db) = boot_state.db.lock()
+                        {
+                            let ts = commands::now_ms();
+                            for rel in missing_rels {
+                                let _ = db.mark_missing(r.id, &rel, ts);
+                            }
+                        }
                     }
+                }
+                let active_keys = boot_state.db.lock().ok().and_then(|db| {
+                    let _ = db.purge_expired_tombstones(
+                        commands::now_ms() - core_indexer::TOMBSTONE_WINDOW_MS,
+                    );
+                    db.list_active_thumb_keys().ok()
+                });
+                if let Some(keys) = active_keys {
+                    let _ = core_indexer::prune_orphan_thumbnails(
+                        &boot_state.cache_dir,
+                        &keys,
+                        Some(Duration::from_secs(60)),
+                    );
                 }
                 spawn_background_drain(boot_app, boot_state);
             });

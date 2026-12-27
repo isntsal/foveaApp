@@ -162,6 +162,28 @@ export const STRINGS = {
     copy: "Copy",
     reveal: "Reveal",
 
+    // Board rename/delete & errors
+    renameBoardBtn: "Rename",
+    deleteBoardBtn: "Delete",
+    confirmDeleteBoard: "Confirm?",
+    renameBoardTitle: "Rename active board",
+    deleteBoardTitle: "Delete active board",
+    renamedBoard: (name: string) => `Renamed to ${name}`,
+    deletedBoard: (name: string) => `Deleted ${name}`,
+    cancelBtn: "Cancel",
+    saveBtn: "Save",
+
+    // Shortcut editor, source filter & indexing errors
+    changeShortcutTitle: "Click to change global shortcut",
+    shortcutSaved: (sc: string) => `Shortcut updated to ${sc}`,
+    shortcutLabel: "Global shortcut",
+    shortcutApply: "Apply",
+    filterBySource: "Filter results to this source",
+    filteringSource: (name: string) => `Source: ${name}`,
+    allSources: "All sources",
+    indexingErrorPrefix: "Indexing issue:",
+    dismiss: "Dismiss",
+
     // SetupView
     setupTitle: "Download local AI models",
     setupSubtitle: "100% offline after setup · SHA-256 verified · zero cloud uploads",
@@ -317,6 +339,28 @@ export const STRINGS = {
     copy: "Copiar",
     reveal: "Mostrar",
 
+    // Board rename/delete & errors
+    renameBoardBtn: "Renombrar",
+    deleteBoardBtn: "Eliminar",
+    confirmDeleteBoard: "¿Confirmar?",
+    renameBoardTitle: "Renombrar el tablero actual",
+    deleteBoardTitle: "Eliminar el tablero actual",
+    renamedBoard: (name: string) => `Renombrado a ${name}`,
+    deletedBoard: (name: string) => `Se eliminó ${name}`,
+    cancelBtn: "Cancelar",
+    saveBtn: "Guardar",
+
+    // Shortcut editor, source filter & indexing errors
+    changeShortcutTitle: "Clic para cambiar el atajo global",
+    shortcutSaved: (sc: string) => `Atajo actualizado a ${sc}`,
+    shortcutLabel: "Atajo global",
+    shortcutApply: "Aplicar",
+    filterBySource: "Filtrar resultados por esta fuente",
+    filteringSource: (name: string) => `Fuente: ${name}`,
+    allSources: "Todas las fuentes",
+    indexingErrorPrefix: "Error de indexación:",
+    dismiss: "Cerrar",
+
     // SetupView
     setupTitle: "Descargar modelos de IA locales",
     setupSubtitle: "100% offline tras la instalación · verificado con SHA-256 · sin nube",
@@ -333,3 +377,65 @@ export const STRINGS = {
     stateSaved: (size: string) => `${size} guardados`,
   },
 } as const;
+
+export function formatShortcutLabel(raw: string): string {
+  return raw
+    .split("+")
+    .filter(Boolean)
+    .map((part) => {
+      const p = part.trim().toLowerCase();
+      if (p === "ctrl" || p === "control") return "Ctrl";
+      if (p === "alt") return "Alt";
+      if (p === "shift") return "Shift";
+      if (p === "space") return "Space";
+      if (p === "super" || p === "meta" || p === "win") return "Win";
+      return p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1);
+    })
+    .join("+");
+}
+
+export function localizeDownloadStage(stage: string, lang: LangChoice): string {
+  if (lang === "en") return stage;
+  switch (stage) {
+    case "Ready to download":
+      return "Listo para descargar";
+    case "Ready":
+      return "Listo";
+    case "Fetching manifest":
+      return "Consultando manifiesto";
+    case "Downloading":
+      return "Descargando";
+    case "Downloading (preview)":
+      return "Descargando (vista previa)";
+    case "Verifying SHA-256":
+      return "Verificando SHA-256";
+    case "Verified":
+      return "Verificado";
+    case "Paused":
+      return "Pausado";
+    case "Error":
+      return "Error";
+    default:
+      return stage;
+  }
+}
+
+export function localizeModelRole(id: string, fallback: string, lang: LangChoice): string {
+  if (lang === "en") return fallback;
+  switch (id) {
+    case "text_model":
+      return "Codificador de texto (EN/ES/Código INT8)";
+    case "tokenizer":
+      return "Tokenizador podado (50k)";
+    case "vision_model":
+      return "Codificador visual (DirectML)";
+    case "ocr_det":
+      return "Detector OCR (PP-OCRv5)";
+    case "ocr_rec":
+      return "Reconocedor OCR (Latín EN/ES)";
+    case "ocr_dict":
+      return "Tabla de caracteres OCR";
+    default:
+      return fallback;
+  }
+}

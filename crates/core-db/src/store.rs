@@ -6,7 +6,7 @@ use memex_types::{
     SearchFilter, SearchHit, UnitDetail, WatchedRootInfo,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -117,13 +117,7 @@ pub fn str_to_kind(s: &str) -> AssetKind {
 pub fn tokenize_rel_path(rel_path: &str) -> String {
     rel_path
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() {
-                c
-            } else {
-                ' '
-            }
-        })
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -251,22 +245,24 @@ impl MemexDb {
              WHERE a.missing_since_ms IS NULL",
         )?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let mut needs_compact = false;
+        let mut present_in_base = 0usize;
         for (uid, blob) in rows {
             let uid_u64 = uid as u64;
-            if !self.vector_store.contains_in_base(uid_u64)? {
+            if self.vector_store.contains_in_base(uid_u64)? {
+                present_in_base += 1;
+            } else {
                 let vec_i8 = blob_to_i8_vec(&blob)?;
                 if self.vector_store.add(uid_u64, &vec_i8)? {
                     needs_compact = true;
                 }
             }
         }
-        if needs_compact {
+        let orphan_count = base_len.saturating_sub(present_in_base);
+        if needs_compact || orphan_count > 0 {
             let _ = self.rebuild_vector_index()?;
         }
         Ok(())
@@ -326,10 +322,33 @@ impl MemexDb {
         Ok(id)
     }
 
-    pub fn list_unit_ids_for_asset(&self, asset_id: i64) -> Result<Vec<i64>, DbError> {
+    pub fn list_active_rel_paths_for_root(&self, root_id: i64) -> Result<Vec<String>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM units WHERE asset_id = ?1 ORDER BY unit_index ASC",
+            "SELECT rel_path FROM assets WHERE root_id = ?1 AND missing_since_ms IS NULL",
         )?;
+        let rows = stmt
+            .query_map(params![root_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_active_thumb_keys(&self) -> Result<HashSet<String>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT u.thumb_key
+             FROM units u
+             JOIN assets a ON a.id = u.asset_id
+             WHERE a.missing_since_ms IS NULL AND u.thumb_key IS NOT NULL",
+        )?;
+        let keys = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        Ok(keys)
+    }
+
+    pub fn list_unit_ids_for_asset(&self, asset_id: i64) -> Result<Vec<i64>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM units WHERE asset_id = ?1 ORDER BY unit_index ASC")?;
         let rows = stmt
             .query_map(params![asset_id], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
@@ -367,10 +386,8 @@ impl MemexDb {
                  JOIN assets a ON a.id = u.asset_id
                  WHERE a.root_id = ?1",
             )?;
-            stmt.query_map(params![root_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+            stmt.query_map(params![root_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut deleted_ids = Vec::with_capacity(rows.len());
         for (uid, text, rel_path) in rows {
@@ -426,7 +443,9 @@ impl MemexDb {
             let idx = if filter.root_id.is_some() { 2 } else { 1 };
             sql.push_str(&format!(" AND a.kind = ?{idx}"));
         }
-        sql.push_str(&format!(" ORDER BY a.mtime_ns DESC, u.id DESC LIMIT {limit}"));
+        sql.push_str(&format!(
+            " ORDER BY a.mtime_ns DESC, u.id DESC LIMIT {limit}"
+        ));
 
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let map_hit = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SearchHit> {
@@ -826,6 +845,23 @@ impl MemexDb {
             ],
         )?;
 
+        let incoming_indices: HashSet<i32> = units.iter().map(|u| u.unit_index).collect();
+        let existing_units: Vec<(i64, i32, String)> = {
+            let mut stmt =
+                tx.prepare("SELECT id, unit_index, extracted_text FROM units WHERE asset_id = ?1")?;
+            stmt.query_map(params![asset_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut pruned_unit_ids: Vec<u64> = Vec::new();
+        for (uid, unit_index, old_text) in existing_units {
+            if !incoming_indices.contains(&unit_index) {
+                fts_delete_row(&tx, uid, &old_text, &path_tokens)?;
+                tx.execute("DELETE FROM units WHERE id = ?1", params![uid])?;
+                pruned_unit_ids.push(uid as u64);
+            }
+        }
+
         let mut committed_ids = Vec::with_capacity(units.len());
         let mut vectors_to_add: Vec<(u64, [i8; EMBEDDING_DIM])> = Vec::new();
 
@@ -863,12 +899,27 @@ impl MemexDb {
                     params![unit_id, space_id, bytes.as_slice()],
                 )?;
                 vectors_to_add.push((unit_id as u64, *vec_i8));
+            } else {
+                let deleted = tx.execute(
+                    "DELETE FROM unit_embeddings WHERE unit_id = ?1",
+                    params![unit_id],
+                )?;
+                if deleted > 0 {
+                    pruned_unit_ids.push(unit_id as u64);
+                }
             }
             committed_ids.push(unit_id);
         }
 
-        tx.execute("DELETE FROM ingest_jobs WHERE asset_id = ?1", params![asset_id])?;
+        tx.execute(
+            "DELETE FROM ingest_jobs WHERE asset_id = ?1",
+            params![asset_id],
+        )?;
         tx.commit()?;
+
+        for uid in pruned_unit_ids {
+            self.vector_store.mark_deleted(uid)?;
+        }
 
         let mut needs_compact = false;
         for (uid, vec_i8) in vectors_to_add {
@@ -933,9 +984,7 @@ impl MemexDb {
              ORDER BY e.unit_id ASC",
         )?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let mut pairs = Vec::with_capacity(rows.len());
@@ -1289,7 +1338,10 @@ impl MemexDb {
                 if derived_h < min_h {
                     derived_h = min_h;
                 }
-                (derived_w.clamp(min_w, max_w).round(), derived_h.clamp(min_h, max_h).round())
+                (
+                    derived_w.clamp(min_w, max_w).round(),
+                    derived_h.clamp(min_h, max_h).round(),
+                )
             }
             _ => (260.0, 210.0),
         }
@@ -1488,8 +1540,9 @@ impl MemexDb {
             params![now_ms, board_id],
         )?;
         tx.commit()?;
-        self.fetch_board_node_by_id(node_id)?
-            .ok_or_else(|| DbError::Integrity(format!("board node {node_id} missing or tombstoned")))
+        self.fetch_board_node_by_id(node_id)?.ok_or_else(|| {
+            DbError::Integrity(format!("board node {node_id} missing or tombstoned"))
+        })
     }
 
     pub fn pin_unit_to_board(
@@ -1591,7 +1644,11 @@ impl MemexDb {
         }
 
         let total_after = (existing_count as usize) + rows.len();
-        let cols = if total_after >= 100 { 25_usize } else { 5_usize };
+        let cols = if total_after >= 100 {
+            25_usize
+        } else {
+            5_usize
+        };
         let cell_w = 300.0 + 24.0;
         let cell_h = 240.0 + 24.0;
         let start = existing_count.max(0) as usize;
@@ -1763,7 +1820,9 @@ mod tests {
         }
 
         // Update FTS5 row for item 2 cleanly (contentless delete + re-insert).
-        let a2 = db.get_asset_by_rel_path(root_id, "shots/img_2.png")?.unwrap();
+        let a2 = db
+            .get_asset_by_rel_path(root_id, "shots/img_2.png")?
+            .unwrap();
         db.commit_indexed_units(
             a2.id,
             Some(256),
@@ -1782,8 +1841,12 @@ mod tests {
         // Old text must be gone; new text without diacritic must match via unicode61 remove_diacritics 2!
         let old_hits = db.search_hybrid("PRAGMA", None, &SearchFilter::default(), 10)?;
         assert!(old_hits.is_empty());
-        let new_hits =
-            db.search_hybrid("busqueda hibrida", Some(&unit_basis(2)), &SearchFilter::default(), 5)?;
+        let new_hits = db.search_hybrid(
+            "busqueda hibrida",
+            Some(&unit_basis(2)),
+            &SearchFilter::default(),
+            5,
+        )?;
         assert_eq!(new_hits[0].unit_id, ids[2]);
         let expected_rrf = 1.0 / 61.0 + 1.0 / 61.0;
         assert!((new_hits[0].score - expected_rrf).abs() < 1e-6);
@@ -1885,8 +1948,8 @@ mod tests {
 
         let mut unit_ids = Vec::new();
         for i in 0..3 {
-            let ReconcileOutcome::NeedsIngest { asset_id } = db.reconcile_or_upsert_asset(
-                &AssetInput {
+            let ReconcileOutcome::NeedsIngest { asset_id } =
+                db.reconcile_or_upsert_asset(&AssetInput {
                     root_id,
                     rel_path: format!("cards/card_{i}.png"),
                     kind: AssetKind::Image,
@@ -1895,8 +1958,7 @@ mod tests {
                     size_bytes: 1024 + i as i64,
                     mtime_ns: 100 + i as i64,
                     blake3_hash: [i as u8 + 20; 32],
-                },
-            )?
+                })?
             else {
                 panic!("expected NeedsIngest");
             };
@@ -1964,7 +2026,10 @@ mod tests {
 
         // Remove node and delete extra board.
         db.remove_board_node(n0.id, 2010)?;
-        assert_eq!(db.get_board_detail(default_board.id)?.unwrap().nodes.len(), 1);
+        assert_eq!(
+            db.get_board_detail(default_board.id)?.unwrap().nodes.len(),
+            1
+        );
         db.delete_board(extra.id)?;
         assert_eq!(db.list_boards()?.len(), 1);
         Ok(())
@@ -1995,8 +2060,8 @@ mod tests {
         assert_eq!(r1, r3);
         assert!(db.list_roots_with_counts()?[0].enabled);
 
-        let ReconcileOutcome::NeedsIngest { asset_id } = db.reconcile_or_upsert_asset(
-            &AssetInput {
+        let ReconcileOutcome::NeedsIngest { asset_id } =
+            db.reconcile_or_upsert_asset(&AssetInput {
                 root_id: r1,
                 rel_path: "multi.pdf".into(),
                 kind: AssetKind::Pdf,
@@ -2005,8 +2070,7 @@ mod tests {
                 size_bytes: 2048,
                 mtime_ns: 100,
                 blake3_hash: [7u8; 32],
-            },
-        )?
+            })?
         else {
             panic!("expected NeedsIngest");
         };
@@ -2045,8 +2109,8 @@ mod tests {
         {
             let db = MemexDb::open(tmp.path())?;
             let root_id = db.register_root(tmp.path())?;
-            let ReconcileOutcome::NeedsIngest { asset_id } = db.reconcile_or_upsert_asset(
-                &AssetInput {
+            let ReconcileOutcome::NeedsIngest { asset_id } =
+                db.reconcile_or_upsert_asset(&AssetInput {
                     root_id,
                     rel_path: "sunset.png".into(),
                     kind: AssetKind::Image,
@@ -2055,8 +2119,7 @@ mod tests {
                     size_bytes: 500,
                     mtime_ns: 1,
                     blake3_hash: [2u8; 32],
-                },
-            )?
+                })?
             else {
                 panic!("expected NeedsIngest");
             };
@@ -2079,22 +2142,37 @@ mod tests {
 
         // Reopen from disk: MemexDb::open must hydrate from SQLite unit_embeddings.
         let reopened = MemexDb::open(tmp.path())?;
-        let hits = reopened.search_hybrid("paisaje", Some(&unit_basis(0)), &SearchFilter::default(), 10)?;
+        let hits = reopened.search_hybrid(
+            "paisaje",
+            Some(&unit_basis(0)),
+            &SearchFilter::default(),
+            10,
+        )?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].unit_id, uid0);
 
         // Orthogonal unrelated query vector must return 0 hits!
-        let noise = reopened.search_hybrid("unrelated", Some(&unit_basis(99)), &SearchFilter::default(), 10)?;
+        let noise = reopened.search_hybrid(
+            "unrelated",
+            Some(&unit_basis(99)),
+            &SearchFilter::default(),
+            10,
+        )?;
         assert!(noise.is_empty());
 
         // Purely numeric queries stay strictly lexical/OCR and never leak visual matches.
-        let numeric_noise = reopened.search_hybrid("9876543219", Some(&unit_basis(0)), &SearchFilter::default(), 10)?;
+        let numeric_noise = reopened.search_hybrid(
+            "9876543219",
+            Some(&unit_basis(0)),
+            &SearchFilter::default(),
+            10,
+        )?;
         assert!(numeric_noise.is_empty());
 
         // Spanish stopword-heavy nonsense must NOT trigger false lexical OR matches.
         let root_id2 = reopened.register_root(tmp.path())?;
-        let ReconcileOutcome::NeedsIngest { asset_id: a_es } = reopened.reconcile_or_upsert_asset(
-            &AssetInput {
+        let ReconcileOutcome::NeedsIngest { asset_id: a_es } =
+            reopened.reconcile_or_upsert_asset(&AssetInput {
                 root_id: root_id2,
                 rel_path: "captura_es.png".into(),
                 kind: AssetKind::Image,
@@ -2103,8 +2181,7 @@ mod tests {
                 size_bytes: 600,
                 mtime_ns: 2,
                 blake3_hash: [8u8; 32],
-            },
-        )?
+            })?
         else {
             panic!("expected NeedsIngest");
         };
@@ -2122,10 +2199,177 @@ mod tests {
                 vec_int8: None,
             }],
         )?;
-        let bogus_es = reopened.search_hybrid("el perro de la luna", None, &SearchFilter::default(), 10)?;
+        let bogus_es =
+            reopened.search_hybrid("el perro de la luna", None, &SearchFilter::default(), 10)?;
         assert!(bogus_es.is_empty());
         let valid_es = reopened.search_hybrid("nuevo chat", None, &SearchFilter::default(), 10)?;
         assert_eq!(valid_es.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn reindexing_shrunk_pdf_prunes_orphan_units_and_fts() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+
+        let ReconcileOutcome::NeedsIngest { asset_id } =
+            db.reconcile_or_upsert_asset(&AssetInput {
+                root_id,
+                rel_path: "deck.pdf".into(),
+                kind: AssetKind::Pdf,
+                volume_serial: 1,
+                file_id_128: [11u8; 16],
+                size_bytes: 5000,
+                mtime_ns: 1,
+                blake3_hash: [12u8; 32],
+            })?
+        else {
+            panic!("expected NeedsIngest");
+        };
+
+        let initial_units: Vec<CommitUnitInput> = (0..10)
+            .map(|i| CommitUnitInput {
+                unit_index: i,
+                extracted_text: format!("uniquepage{i} content"),
+                thumb_key: Some(format!("deck_p{i}")),
+                vec_int8: Some(unit_basis(i as usize)),
+            })
+            .collect();
+        let initial_ids = db.commit_indexed_units(
+            asset_id,
+            None,
+            None,
+            Some(10),
+            None,
+            DEFAULT_SPACE_ID,
+            &initial_units,
+        )?;
+        assert_eq!(initial_ids.len(), 10);
+        assert_eq!(db.rebuild_vector_index()?, 10);
+
+        let shrunk_units: Vec<CommitUnitInput> = (0..4)
+            .map(|i| CommitUnitInput {
+                unit_index: i,
+                extracted_text: format!("uniquepage{i} updated"),
+                thumb_key: Some(format!("deck_p{i}")),
+                vec_int8: Some(unit_basis(i as usize)),
+            })
+            .collect();
+        let kept_ids = db.commit_indexed_units(
+            asset_id,
+            None,
+            None,
+            Some(4),
+            None,
+            DEFAULT_SPACE_ID,
+            &shrunk_units,
+        )?;
+        assert_eq!(kept_ids.len(), 4);
+        assert_eq!(db.list_unit_ids_for_asset(asset_id)?, kept_ids);
+        let (_, total_units, _) = db.stats_counts()?;
+        assert_eq!(total_units, 4);
+
+        // Removed pages 4..9 must vanish from both FTS5 and vector search.
+        let orphan_fts = db.search_hybrid("uniquepage9", None, &SearchFilter::default(), 10)?;
+        assert!(orphan_fts.is_empty());
+        let orphan_vec =
+            db.search_hybrid("", Some(&unit_basis(9)), &SearchFilter::default(), 10)?;
+        assert!(orphan_vec.iter().all(|h| h.unit_id != initial_ids[9]));
+        Ok(())
+    }
+
+    #[test]
+    fn reopen_rebuilds_usearch_when_removed_root_leaves_orphans()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let data = tmp.path().join("data");
+        let root_a = tmp.path().join("root_a");
+        let root_b = tmp.path().join("root_b");
+        fs::create_dir_all(&root_a)?;
+        fs::create_dir_all(&root_b)?;
+
+        let mut keep_uids = Vec::new();
+        {
+            let db = MemexDb::open(&data)?;
+            let id_a = db.register_root(&root_a)?;
+            let id_b = db.register_root(&root_b)?;
+
+            for i in 0..8 {
+                let ReconcileOutcome::NeedsIngest { asset_id } =
+                    db.reconcile_or_upsert_asset(&AssetInput {
+                        root_id: id_a,
+                        rel_path: format!("a_{i}.png"),
+                        kind: AssetKind::Image,
+                        volume_serial: 1,
+                        file_id_128: [i as u8 + 1; 16],
+                        size_bytes: 100 + i as i64,
+                        mtime_ns: 1,
+                        blake3_hash: [i as u8 + 1; 32],
+                    })?
+                else {
+                    panic!("expected NeedsIngest");
+                };
+                db.commit_indexed_units(
+                    asset_id,
+                    Some(100),
+                    Some(100),
+                    None,
+                    None,
+                    DEFAULT_SPACE_ID,
+                    &[CommitUnitInput {
+                        unit_index: 0,
+                        extracted_text: format!("alpha {i}"),
+                        thumb_key: None,
+                        vec_int8: Some(unit_basis(i)),
+                    }],
+                )?;
+            }
+
+            for i in 0..2 {
+                let ReconcileOutcome::NeedsIngest { asset_id } =
+                    db.reconcile_or_upsert_asset(&AssetInput {
+                        root_id: id_b,
+                        rel_path: format!("b_{i}.png"),
+                        kind: AssetKind::Image,
+                        volume_serial: 1,
+                        file_id_128: [i as u8 + 50; 16],
+                        size_bytes: 200 + i as i64,
+                        mtime_ns: 2,
+                        blake3_hash: [i as u8 + 50; 32],
+                    })?
+                else {
+                    panic!("expected NeedsIngest");
+                };
+                let uid = db.commit_indexed_units(
+                    asset_id,
+                    Some(100),
+                    Some(100),
+                    None,
+                    None,
+                    DEFAULT_SPACE_ID,
+                    &[CommitUnitInput {
+                        unit_index: 0,
+                        extracted_text: format!("beta {i}"),
+                        thumb_key: None,
+                        vec_int8: Some(unit_basis(20 + i)),
+                    }],
+                )?[0];
+                keep_uids.push(uid);
+            }
+
+            assert_eq!(db.rebuild_vector_index()?, 10);
+            db.remove_root(id_a)?;
+            // Drop without explicit rebuild; main.usearch still holds 10 vectors.
+        }
+
+        let reopened = MemexDb::open(&data)?;
+        assert_eq!(reopened.vector_store().base_len()?, 2);
+        let hits =
+            reopened.search_hybrid("", Some(&unit_basis(20)), &SearchFilter::default(), 5)?;
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].unit_id, keep_uids[0]);
         Ok(())
     }
 }

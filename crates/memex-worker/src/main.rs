@@ -2,7 +2,10 @@ use anyhow::Result;
 use clap::Parser;
 use core_indexer::{for_each_pdf_page, generate_thumbnails};
 use core_inference::{OcrEngine, SiglipTextEncoder, SiglipVisionEncoder, quantize_i8};
-use memex_types::{IndexedUnitData, WorkerRequest, WorkerResponse};
+use memex_types::{
+    IndexedUnitData, WORKER_FRAME_PREFIX, WorkerRequest, WorkerRequestEnvelope, WorkerResponse,
+    WorkerResponseEnvelope,
+};
 use pdfium_render::prelude::Pdfium;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -11,7 +14,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
-#[command(name = "memex-worker", about = "Disposable Memex inference & PDFium worker")]
+#[command(
+    name = "memex-worker",
+    about = "Disposable Memex inference & PDFium worker"
+)]
 struct Args {
     #[arg(long)]
     models_dir: PathBuf,
@@ -44,7 +50,13 @@ struct WorkerState {
 }
 
 fn open_image_any_format(path: &Path) -> Result<image::DynamicImage> {
-    let reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let file = core_indexer::open_shared_readonly_with_retry(path)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(io::BufReader::new(file)).with_guessed_format()?;
+    reader.limits(limits);
     Ok(reader.decode()?)
 }
 
@@ -126,7 +138,6 @@ impl WorkerState {
                 Ok((
                     WorkerResponse::TextEmbedding {
                         vec_int8: i8_vec.to_vec(),
-                        vec_f32: f32_vec.to_vec(),
                     },
                     false,
                 ))
@@ -254,27 +265,38 @@ fn main() -> Result<()> {
         busy.store(true, Ordering::SeqCst);
         last_active.store(now_secs(), Ordering::Relaxed);
 
-        let (resp, should_exit) = match serde_json::from_str::<WorkerRequest>(trimmed) {
-            Ok(req) => match state.handle(req) {
-                Ok(pair) => pair,
+        let (req_id, resp, should_exit) =
+            match serde_json::from_str::<WorkerRequestEnvelope>(trimmed) {
+                Ok(env) => match state.handle(env.payload) {
+                    Ok((r, exit)) => (env.req_id, r, exit),
+                    Err(e) => (
+                        env.req_id,
+                        WorkerResponse::Error {
+                            message: e.to_string(),
+                        },
+                        false,
+                    ),
+                },
                 Err(e) => (
+                    0,
                     WorkerResponse::Error {
-                        message: e.to_string(),
+                        message: format!("invalid request JSON: {e}"),
                     },
                     false,
                 ),
-            },
-            Err(e) => (
-                WorkerResponse::Error {
-                    message: format!("invalid request JSON: {e}"),
-                },
-                false,
-            ),
-        };
+            };
 
         last_active.store(now_secs(), Ordering::Relaxed);
         busy.store(false, Ordering::SeqCst);
-        writeln!(out, "{}", serde_json::to_string(&resp)?)?;
+        let framed = WorkerResponseEnvelope {
+            req_id,
+            payload: resp,
+        };
+        writeln!(
+            out,
+            "{WORKER_FRAME_PREFIX}{}",
+            serde_json::to_string(&framed)?
+        )?;
         out.flush()?;
 
         if should_exit {

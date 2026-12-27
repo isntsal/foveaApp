@@ -9,7 +9,8 @@
 .canvas-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
   padding: 10px 18px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -26,7 +27,8 @@
 .board-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -40,7 +42,8 @@
   font-size: var(--text-sm);
   font-weight: 500;
   padding: 5px 12px;
-  min-width: 168px;
+  min-width: 132px;
+  max-width: 210px;
   cursor: pointer;
 }
 
@@ -92,6 +95,18 @@
 .bar-btn:hover {
   border-color: var(--accent);
   background: var(--accent-tint);
+}
+
+.danger-btn:hover {
+  border-color: var(--error);
+  color: var(--error);
+  background: transparent;
+}
+
+.danger-btn-confirm {
+  border-color: var(--error);
+  color: var(--error);
+  font-weight: 600;
 }
 
 .segmented {
@@ -196,6 +211,30 @@
   border-radius: var(--radius);
   color: var(--error);
   font-size: var(--text-sm);
+  max-width: calc(100% - 36px);
+}
+
+.canvas-error-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.canvas-error-dismiss {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 2px;
+  white-space: nowrap;
+}
+
+.canvas-error-dismiss:hover {
+  color: var(--ink);
 }
 
 /* Single floating HTML overlay mounted strictly for the selected active card */
