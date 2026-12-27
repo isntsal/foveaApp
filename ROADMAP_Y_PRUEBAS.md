@@ -65,6 +65,7 @@ pnpm tauri build --config crates/tauri-app/tauri.conf.json --config "$env:LOCALA
 | 2026-12-26 | UX / Idioma | Interfaz solo en inglés sin cambio voluntario y dificultad para entender el flujo inicial. | Media | Resuelto (`v1.0.1`): selector `EN \| ES` sincronizado entre ventanas, diálogos Windows localizados y reescritura de [guias/CASO_DE_USO_Y_PRUEBAS.md](./guias/CASO_DE_USO_Y_PRUEBAS.md). |
 | 2026-12-27 | Auditoría Fase 1 (Integridad, RAM, IPC, Windows, UI) | 21/22 hallazgos de [guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md](./guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md): fantasmas offline (`BUG-01`), páginas huérfanas en PDFs reducidos (`BUG-02`), vectores zombis tras `remove_root` (`BUG-03`), framing/desync worker (`BUG-05`), `msedge`/fallback (`BUG-06`), comas en `reveal_unit` (`BUG-07`), LRU/`thumb` huérfanos (`BUG-08`), desbordes de texto/PDF/imágenes (`OVERFLOW-01/02/07`), prioridad invertida VRAM (`OVERFLOW-03`), barras responsivas y `ActiveCardOverlay` (`OVERFLOW-04`), glifos `BitmapFont` (`OVERFLOW-05`), rutas no-ASCII en `usearch` (`OVERFLOW-06`) y código desconectado (`DEAD-01..07`). | Alta | Resuelto (`v1.0.2`). *`BUG-04` (OCR en PDFs escaneados) reservado para Fase 2.* |
 | 2026-12-27 | Motor OCR local (Fase 2) | `BUG-04` (PDFs escaneados sin OCR), recortes/pantallas anchas con pérdida en detector `960px`, orden de lectura en columnas y evaluación real `CER`/`WER` con `PP-OCRv6`. | Alta | Resuelto (`v1.1.0`). *`models/` local actualizado a `PP-OCRv6 Small`; R2 intacto en `v5`.* |
+| 2026-12-27 | UI/UX Mid-Century y ergonomía (Fase 3) | Estética editorial automotriz (*passe-partout*, `Newsreader` offline, colofón de doble filete, paleta *Coachwork* / *Night Cockpit*, RGB intacto), resaltado `<mark>` ámbar, vista Lista (`Ctrl+L`), *Quick Look* (`Espacio`), retícula WebGL2 `4 KB`, cámara persistente, multi-selección `Shift+Arrastrar` + alinear (`G`) y `Alt+Space` en monitor activo del cursor. | Alta | Implementado en rama `feat/ui-midcentury-editorial` (candidato `v1.2.0`, pendiente de aprobación y merge). |
 
 ---
 
@@ -135,3 +136,33 @@ Desglose adicional `v6_small_tiled_cpu` en `golden_corpus_v2`: `local_real_code_
 | OCR PDF escaneado vía worker (`BUG-04`) | `0` chars | `0` chars | **`118` chars** (`failed: 0`, `3/3` págs.) | `> 0` chars |
 | `memex-worker` residual tras cerrar app | `0` | `0` | **`0` procesos** | `0` |
 | Reportes locales | `gate2_report.json` | `gate2_v102_report.json` | `gate2_v110_report.json`, `ocr_duel_{gate1_cpu,v2_cpu,v2_dml}.json` | — |
+
+---
+
+## 8. Fase 3 (`feat/ui-midcentury-editorial`, candidato `v1.2.0`) — Estética Mid-Century Editorial y Ergonomía Desktop
+
+> **Galería visual Antes/Después:** [guias/GALERIA_FASE3_MIDCENTURY.md](./guias/GALERIA_FASE3_MIDCENTURY.md) (capturas en `guias/galeria_fase3/`).
+
+### Cambios principales
+- **Tokens y tipografía offline (`ui/src/styles/tokens.css`, `ui/src/assets/fonts/`):** paleta *Cotton Rag & Coachwork Enamel* (`#EFEAE0`, `#FAF8F3`, Verde Lincoln `#1B5E49`) y *Night Cockpit* (`#121514`, `#191D1B`, `#4CA98A`), lacas semánticas ámbar Cadillac / cobalto Hudson / carmín Pontiac, fuente local `Newsreader` 600 Latin (`23,848 bytes < 32 KB`, `SIL OFL 1.1`, `0` peticiones externas), `.double-rule`, `.ocr-mark` y `filter: none !important` en toda imagen del usuario.
+- **SetupView (`ui/src/onboarding/`):** composición *"Think small."* con titular serif, doble filete, manifest local `PP-OCRv6 Small` y 3 pilares (`Inferencia local`, `Zero-Lock-In`, `Pesos verificados`) visibles sin scroll a `960×680`.
+- **Spotlight (`ui/src/spotlight/`):** masthead de 2 filas sin recortes en `680×460` (`EN`/`ES`), láminas *passe-partout* con insignias `OCR`/`Visual`/`OCR+Vis`, vista **Lista Editorial (`Ctrl+L`)**, helper puro `highlight.ts` insensible a tildes (`codigo` ↔ `código`) con auto-scroll al primer `<mark>`, colofón de 3 columnas con doble filete, ***Quick Look* interno (`Espacio` / clic en lámina)**, estado vacío *"Think small."*, `Ctrl+1..9` y auto-selección de consulta al enfocar la ventana. Slot `--sidebar-slot-w` reservado para Fase 4.
+- **Tablero Espacial WebGL2 (`ui/src/canvas/`):** retícula de puntos editorial (`TilingSprite 32×32`, `4,096 B` VRAM), `CardSlot` en *passe-partout* (`MAT_PAD=6`, `0` VRAM extra), indicador ámbar de nota, multi-selección (`Shift+Clic` / `Shift+Arrastrar` marquee) + arrastre múltiple + **alineación en rejilla (`G`)**, cámara persistente en `localStorage` por tablero, inserción de nuevos archivos en el centro de la cámara activa, colofón de doble filete en `ActiveCardOverlay` (siempre `<= 1` overlay DOM) y telemetría VRAM/LOD oculta tras `Ctrl+Shift+D`.
+- **Ventana nativa (`crates/tauri-app/src/lib.rs`):** `Alt+Space` centra Spotlight en el monitor activo del cursor (`cursor_position` + `monitor_from_point`).
+
+### QA visual automatizado y estrés WebGL2 (`1,000` tarjetas)
+- **Capturas verificadas (`9` vistas en `680×460`, `800×560`, `960×680`, `1040×660`, `1280×800`):** `overflow=0`, `filteredImgs=0`, `overlays<=1`, `externalUrls=[]`, `consoleErrors=[]`, `fonts=["Fovea Serif"]`.
+- **Estrés WebGL2 (`?view=canvas&stress=1000`, sweep `60` frames a `zoom=0.55`):** `52.9–57.7 FPS`, `p50=16.4–16.6 ms`, `p95=20.0–32.5 ms`, VRAM pico **`23.44 MiB / 128 MiB`**, retícula **`4,096 B` (`4 KB`)**, `overlays=0`.
+
+### Gate 2 (`SigLIP 2` + `PP-OCRv6 Small` local) y RAM en bandeja vs. `v1.0.1` / `v1.0.2` / `v1.1.0`
+
+| Métrica | `v1.0.1` | `v1.0.2` (Fase 1) | `v1.1.0` (Fase 2, `v5` tiled) | Fase 3 (`v6_small` local) | Presupuesto |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| RAM en bandeja (`--tray`, 5 s) | `7.35–7.57 MB` / `31.9 MB` WS | `7.42 MB` / `33.39 MB` WS | `7.38 MB` / `20.5 MB` WS | **`7.29 MB` priv / `20.49 MB` WS** | `< 80 MB` |
+| Búsqueda híbrida `100k` | mean `12.02` · p50 `11.48` · p95 `16.22 ms` | mean `12.24` · p50 `11.90` · p95 `15.04 ms` | mean `13.31` · p50 `13.03` · p95 `17.28 ms` | **mean `12.92` · p50 `12.50` · p95 `16.49 ms`** | `< 35 ms` |
+| Rebuild `main.usearch` (`100k`) | `39,172.8 ms` | `24,449.7 ms` | `26,375.6 ms` | **`27,004.6 ms`** | — |
+| Pico RAM `memex-worker.exe` | `680.40 MB` | `680.05 MB` | `713.71 MB` | **`721.31 MB`** | `< 1.2 GB` |
+| CLI idle RAM (5 s) | `4.39 MB` / `13.19 MB` WS | `5.30 MB` / `28.52 MB` WS | `4.87 MB` / `13.46 MB` WS | **`4.77 MB` priv / `13.39 MB` WS** | `< 25 MB` priv |
+| OCR PDF escaneado vía worker | `0` chars | `0` chars | `118` chars | **`111` chars** (`failed: 0`, `3/3` págs.) | `> 0` |
+| `memex-worker` residual | `0` | `0` | `0` | **`0` procesos** | `0` |
+| Reporte local | `gate2_report.json` | `gate2_v102_report.json` | `gate2_v110_report.json` | `gate2_v120_report.json` | — |
