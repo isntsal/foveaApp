@@ -123,7 +123,7 @@ export class TextureCache<T extends ManagedTexture> {
     }
     const existing = this.pendingKeys.get(key);
     if (existing) {
-      existing.priority = Math.max(existing.priority, priority);
+      existing.priority = Math.min(existing.priority, priority);
       return;
     }
     const task: LoadTask = {
@@ -270,7 +270,8 @@ export class TextureCache<T extends ManagedTexture> {
   private pump(): void {
     if (this.disposed) return;
     if (this.queue.length > 1) {
-      this.queue.sort((a, b) => a.priority - b.priority);
+      // Sort descending so `pop()` dispatches the smallest priority (closest to center) in O(1).
+      this.queue.sort((a, b) => b.priority - a.priority);
     }
     while (this.active.size < this.maxConcurrent && this.queue.length > 0) {
       const task = this.queue.pop()!;

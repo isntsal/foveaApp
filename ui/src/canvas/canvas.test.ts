@@ -136,3 +136,49 @@ test("SpatialIndex handles 1,000 cards queryViewport, hitTest, move, and remove"
   assert.equal(index.size(), 999);
   assert.equal(index.hitTest(50020, 50020), null);
 });
+
+test("TextureCache dispatches lowest distance priority first and promotes re-requested keys", async () => {
+  const started: string[] = [];
+  const resolvers = new Map<string, () => void>();
+  const log = { closed: 0 };
+
+  const cache = new TextureCache<ManagedTexture>({
+    budgetBytes: 16 * 1024 * 1024,
+    maxConcurrent: 1,
+    provider: {
+      loadBitmap(thumbKey) {
+        started.push(thumbKey);
+        return new Promise<ImageBitmap>((resolve) => {
+          resolvers.set(thumbKey, () => resolve(makeFakeBitmap(64, 64, log)));
+        });
+      },
+    },
+    factory: {
+      createFromBitmap() {
+        return {
+          source: { unload() {} },
+          destroy() {},
+        };
+      },
+    },
+    onReady() {},
+    onEvict() {},
+  });
+
+  // First request starts immediately (maxConcurrent = 1), blocking the queue.
+  cache.request("initial", 256, 5000);
+  // Queue three items: far (5000), medium (900), and promote far -> center (10).
+  cache.request("far_orig", 256, 5000);
+  cache.request("mid", 256, 900);
+  cache.request("far_orig", 256, 10);
+
+  // Release tasks sequentially and verify dispatch order: initial -> far_orig (10) -> mid (900).
+  for (let i = 0; i < 3; i++) {
+    const key = started[started.length - 1];
+    resolvers.get(key)?.();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  assert.deepEqual(started, ["initial", "far_orig", "mid"]);
+  cache.clearAndDestroyAll();
+});

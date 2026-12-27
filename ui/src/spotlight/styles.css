@@ -16,7 +16,8 @@
 .search-row {
   display: flex;
   align-items: center;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   padding: 11px 18px;
 }
 
@@ -44,7 +45,7 @@
 }
 
 .search-input-wrap {
-  flex: 1;
+  flex: 1 1 220px;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -250,6 +251,32 @@
   }
 }
 
+.indexing-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--error);
+  font-size: var(--text-sm);
+  color: var(--error);
+}
+
+.source-filter-pill {
+  appearance: none;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 /* Indexed sources drawer */
 .folders-drawer {
   background: var(--surface);
@@ -277,12 +304,28 @@
   font-size: var(--text-sm);
 }
 
-.folder-info {
+.folder-row.filtered {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.folder-select-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  flex: 1;
   display: flex;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
   overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
 }
 
 .folder-name {
@@ -677,6 +720,7 @@
 
 /* Single-line status footer */
 .status-footer {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -687,6 +731,74 @@
   font-size: var(--text-sm);
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.shortcut-trigger {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  padding: 2px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shortcut-trigger:hover {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.shortcut-popover {
+  position: absolute;
+  right: 18px;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 260px;
+}
+
+.shortcut-popover-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.shortcut-preset-row,
+.shortcut-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.shortcut-input {
+  flex: 1 1 120px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  padding: 5px 8px;
+  outline: none;
+}
+
+.shortcut-input:focus {
+  border-color: var(--accent);
+}
+
+.shortcut-error {
+  color: var(--error);
+  font-size: var(--text-sm);
 }
 
 .footer-left,

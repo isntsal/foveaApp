@@ -211,9 +211,19 @@
   let errorMessage = $state<string | null>(null);
   let creatingBoard = $state(false);
   let newBoardName = $state("");
+  let renamingBoard = $state(false);
+  let renameBoardName = $state("");
+  let confirmingDeleteBoard = $state(false);
+  let dismissedIndexingError = $state<string | null>(null);
   let pickingFiles = $state(false);
   let isDraggingOver = $state(false);
   let progress = $state<IndexingProgress | null>(null);
+  const activeBoard = $derived(boards.find((b) => b.id === activeBoardId) ?? null);
+  const visibleIndexingError = $derived(
+    progress?.last_error && progress.last_error !== dismissedIndexingError
+      ? progress.last_error
+      : null,
+  );
   let telemetry = $state<CanvasTelemetry>({
     totalCards: 0,
     visibleCards: 0,
@@ -437,8 +447,63 @@
     if (res.status === "ok") {
       creatingBoard = false;
       newBoardName = "";
+      confirmingDeleteBoard = false;
       await loadBoard(res.data.id, true);
       showToast(t.createdBoard(res.data.name));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  function startRenameBoard() {
+    if (!activeBoard) return;
+    creatingBoard = false;
+    confirmingDeleteBoard = false;
+    renameBoardName = activeBoard.name;
+    renamingBoard = true;
+  }
+
+  async function submitRenameBoard() {
+    const clean = renameBoardName.trim();
+    if (!clean || activeBoardId === null) {
+      renamingBoard = false;
+      return;
+    }
+    if (!isTauri) {
+      boards = boards.map((b) => (b.id === activeBoardId ? { ...b, name: clean } : b));
+      renamingBoard = false;
+      showToast(t.renamedBoard(clean));
+      return;
+    }
+    const res = await commands.renameBoard(activeBoardId, clean);
+    if (res.status === "ok") {
+      renamingBoard = false;
+      await loadBoard(activeBoardId, false);
+      showToast(t.renamedBoard(clean));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function handleDeleteBoard() {
+    if (!activeBoard || activeBoardId === null || boards.length <= 1) return;
+    if (!confirmingDeleteBoard) {
+      confirmingDeleteBoard = true;
+      return;
+    }
+    const targetId = activeBoardId;
+    const targetName = activeBoard.name;
+    confirmingDeleteBoard = false;
+    if (!isTauri) {
+      boards = boards.filter((b) => b.id !== targetId);
+      activeBoardId = boards[0]?.id ?? null;
+      showToast(t.deletedBoard(targetName));
+      return;
+    }
+    const res = await commands.deleteBoard(targetId);
+    if (res.status === "ok") {
+      await loadBoard(null, true);
+      showToast(t.deletedBoard(targetName));
     } else {
       errorMessage = res.error;
     }
@@ -569,7 +634,7 @@
       return;
     }
 
-    if (creatingBoard || isEditableElement(document.activeElement)) return;
+    if (creatingBoard || renamingBoard || isEditableElement(document.activeElement)) return;
 
     if (ev.key.toLowerCase() === "v" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
@@ -783,6 +848,8 @@
         value={activeBoardId ?? ""}
         onchange={(e) => {
           const val = Number.parseInt((e.currentTarget as HTMLSelectElement).value, 10);
+          renamingBoard = false;
+          confirmingDeleteBoard = false;
           if (Number.isFinite(val)) void loadBoard(val, true);
         }}
       >
@@ -813,10 +880,64 @@
           />
           <button type="submit" class="bar-btn">{t.createBtn}</button>
         </form>
+      {:else if renamingBoard}
+        <form
+          class="new-board-form"
+          onsubmit={(e) => {
+            e.preventDefault();
+            void submitRenameBoard();
+          }}
+        >
+          <input
+            class="new-board-input"
+            type="text"
+            placeholder={t.boardNamePlaceholder}
+            bind:value={renameBoardName}
+            onkeydown={(e) => {
+              if (e.key === "Escape") {
+                renamingBoard = false;
+                renameBoardName = "";
+              }
+            }}
+          />
+          <button type="submit" class="bar-btn">{t.saveBtn}</button>
+          <button type="button" class="bar-btn" onclick={() => (renamingBoard = false)}>
+            {t.cancelBtn}
+          </button>
+        </form>
       {:else}
-        <button type="button" class="bar-btn" onclick={() => (creatingBoard = true)}>
+        <button
+          type="button"
+          class="bar-btn"
+          onclick={() => {
+            renamingBoard = false;
+            confirmingDeleteBoard = false;
+            creatingBoard = true;
+          }}
+        >
           {t.newBoardBtn}
         </button>
+        {#if activeBoard}
+          <button
+            type="button"
+            class="bar-btn"
+            title={t.renameBoardTitle}
+            onclick={startRenameBoard}
+          >
+            {t.renameBoardBtn}
+          </button>
+        {/if}
+        {#if boards.length > 1 && activeBoard}
+          <button
+            type="button"
+            class={["bar-btn", "danger-btn", confirmingDeleteBoard && "danger-btn-confirm"]}
+            title={t.deleteBoardTitle}
+            onblur={() => (confirmingDeleteBoard = false)}
+            onclick={() => void handleDeleteBoard()}
+          >
+            {confirmingDeleteBoard ? t.confirmDeleteBoard : t.deleteBoardBtn}
+          </button>
+        {/if}
       {/if}
 
       <button
@@ -895,6 +1016,17 @@
 
     {#if errorMessage}
       <p class="canvas-error">{errorMessage}</p>
+    {:else if visibleIndexingError}
+      <div class="canvas-error canvas-error-row" role="alert">
+        <span>{t.indexingErrorPrefix} {visibleIndexingError}</span>
+        <button
+          type="button"
+          class="canvas-error-dismiss"
+          onclick={() => (dismissedIndexingError = visibleIndexingError)}
+        >
+          {t.dismiss}
+        </button>
+      </div>
     {/if}
   </main>
 

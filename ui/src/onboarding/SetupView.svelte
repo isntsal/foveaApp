@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { commands, events } from "../bindings";
-  import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
+  import {
+    loadSavedLang,
+    localizeDownloadStage,
+    localizeModelRole,
+    saveLang,
+    STRINGS,
+    type LangChoice,
+  } from "../i18n";
   import type {
     ModelDownloadProgress_Serialize as ModelDownloadProgress,
     ModelFileStatus,
@@ -93,10 +100,10 @@
       },
       {
         id: "vision_model",
-        filename: "vision_model_calibrated_int8.onnx",
-        role: "Visual encoder (DirectML INT8)",
-        size_bytes: 94_371_840,
-        downloaded_bytes: 58_000_000,
+        filename: "vision_model_fp16.onnx",
+        role: "Visual encoder (DirectML)",
+        size_bytes: 186_130_000,
+        downloaded_bytes: 72_000_000,
         present: false,
         verified: false,
       },
@@ -131,7 +138,7 @@
     totalBytes = files.reduce((acc, f) => acc + f.size_bytes, 0);
     downloadedBytes = files.reduce((acc, f) => acc + f.downloaded_bytes, 0);
     active = true;
-    currentFile = "vision_model_calibrated_int8.onnx";
+    currentFile = "vision_model_fp16.onnx";
     currentStage = "Downloading";
   }
 
@@ -215,7 +222,7 @@
 
   function fileStatusLabel(f: ModelFileStatus): string {
     if (f.verified) return t.stateVerified;
-    if (active && currentFile === f.filename) return currentStage;
+    if (active && currentFile === f.filename) return localizeDownloadStage(currentStage, lang);
     if (f.downloaded_bytes > 0) return t.stateSaved(formatMb(f.downloaded_bytes));
     return t.statePending;
   }
@@ -244,7 +251,16 @@
         });
     }
 
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === "fovea-lang" && (ev.newValue === "en" || ev.newValue === "es")) {
+        lang = ev.newValue;
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    document.documentElement.lang = lang;
+
     return () => {
+      window.removeEventListener("storage", onStorage);
       if (unlisten) unlisten();
     };
   });
@@ -271,7 +287,7 @@
 
       <div class="progress-block">
         <div class="progress-meta">
-          <span>{currentStage}{currentFile ? ` · ${currentFile}` : ""}</span>
+          <span>{localizeDownloadStage(currentStage, lang)}{currentFile ? ` · ${currentFile}` : ""}</span>
           <span>{formatMb(downloadedBytes)} / {formatMb(totalBytes)} ({pct}%)</span>
         </div>
         <div class="progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
@@ -284,7 +300,7 @@
           <div class="manifest-row" role="row">
             <div class="row-primary" role="cell">
               <span class="row-name">{f.filename}</span>
-              <span class="row-role">{f.role}</span>
+              <span class="row-role">{localizeModelRole(f.id, f.role, lang)}</span>
             </div>
             <span class="row-size" role="cell">{formatMb(f.size_bytes)}</span>
             <span class={["row-state", f.verified && "verified"]} role="cell">

@@ -38,8 +38,8 @@
   });
 
   const PANEL_W = 304;
-  const PANEL_EST_H = 290;
   const MARGIN = 12;
+  let panelH = $state(320);
 
   const pos = $derived.by(() => {
     const rightSpace = selection.viewportW - (selection.screenX + selection.screenW + MARGIN);
@@ -51,7 +51,7 @@
     } else {
       left = Math.max(MARGIN, selection.viewportW - PANEL_W - MARGIN);
     }
-    const maxTop = Math.max(MARGIN, selection.viewportH - PANEL_EST_H - MARGIN);
+    const maxTop = Math.max(MARGIN, selection.viewportH - panelH - MARGIN);
     const top = Math.max(MARGIN, Math.min(maxTop, selection.screenY));
     return { left, top };
   });
@@ -96,6 +96,7 @@
   role="dialog"
   tabindex="-1"
   aria-label={selection.card.title}
+  bind:clientHeight={panelH}
   style:left="{Math.round(pos.left)}px"
   style:top="{Math.round(pos.top)}px"
   onpointerdown={(e) => e.stopPropagation()}

@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { commands, events } from "../bindings";
-  import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
+  import {
+    formatShortcutLabel,
+    loadSavedLang,
+    saveLang,
+    STRINGS,
+    type LangChoice,
+  } from "../i18n";
   import type {
     AssetKind,
     ImportPathsResult,
@@ -22,6 +28,7 @@
 
   let query = $state("");
   let filterKind = $state<FilterChoice>("all");
+  let filterRootId = $state<number | null>(null);
   let hits = $state<SearchHit[]>([]);
   let selectedIndex = $state(0);
   let detail = $state<UnitDetail | null>(null);
@@ -34,6 +41,10 @@
   let pickingFiles = $state(false);
   let isDraggingOver = $state(false);
   let shortcutLabel = $state("Alt+Space");
+  let showShortcutEditor = $state(false);
+  let shortcutDraft = $state("alt+space");
+  let shortcutError = $state<string | null>(null);
+  let dismissedIndexingError = $state<string | null>(null);
   let toast = $state<string | null>(null);
   let searching = $state(false);
   let lastSearchedQuery = $state("");
@@ -55,6 +66,14 @@
   let searchToken = 0;
 
   const selectedHit = $derived(hits[selectedIndex] ?? null);
+  const activeRoot = $derived(
+    filterRootId === null ? null : watchedRoots.find((r) => r.id === filterRootId) ?? null,
+  );
+  const visibleIndexingError = $derived(
+    progress?.last_error && progress.last_error !== dismissedIndexingError
+      ? progress.last_error
+      : null,
+  );
 
   function basename(relPath: string): string {
     const parts = relPath.split(/[\\/]/).filter(Boolean);
@@ -78,9 +97,37 @@
 
   function currentFilter(): SearchFilter {
     return {
-      root_id: null,
+      root_id: filterRootId,
       kind: filterKind === "all" ? null : filterKind,
     };
+  }
+
+  function toggleRootFilter(rootId: number) {
+    filterRootId = filterRootId === rootId ? null : rootId;
+    void runSearch(query);
+    inputEl?.focus();
+  }
+
+  async function saveShortcut(next?: string) {
+    const raw = (next ?? shortcutDraft).trim().toLowerCase();
+    if (!raw) return;
+    shortcutError = null;
+    if (!isTauri) {
+      shortcutLabel = formatShortcutLabel(raw);
+      shortcutDraft = raw;
+      showShortcutEditor = false;
+      showToast(t.shortcutSaved(shortcutLabel));
+      return;
+    }
+    const res = await commands.setGlobalShortcut(raw);
+    if (res.status === "ok") {
+      shortcutLabel = formatShortcutLabel(res.data);
+      shortcutDraft = res.data;
+      showShortcutEditor = false;
+      showToast(t.shortcutSaved(shortcutLabel));
+    } else {
+      shortcutError = res.error;
+    }
   }
 
   function showToast(msg: string) {
@@ -355,7 +402,10 @@
     try {
       const res = await commands.getAppStatus();
       if (res.status === "ok") {
-        shortcutLabel = res.data.shortcut.replace("alt+space", "Alt+Space");
+        shortcutLabel = formatShortcutLabel(res.data.shortcut);
+        if (!showShortcutEditor) {
+          shortcutDraft = res.data.shortcut;
+        }
         totalUnits = res.data.total_units;
         watchedRoots = res.data.watched_roots;
       }
@@ -427,6 +477,7 @@
   function resetSearchAndFilter() {
     query = "";
     filterKind = "all";
+    filterRootId = null;
     clearVisualStripOnly();
     void runSearch("");
     inputEl?.focus();
@@ -579,6 +630,9 @@
     try {
       const res = await commands.removeWatchedFolder(rootId);
       if (res.status === "ok") {
+        if (filterRootId === rootId) {
+          filterRootId = null;
+        }
         showToast(t.removedSource(basename(path)));
         await refreshAppStatus();
         void runSearch(query);
@@ -795,7 +849,10 @@
 
     if (event.key === "Escape") {
       event.preventDefault();
-      if (showFoldersPanel) {
+      if (showShortcutEditor) {
+        showShortcutEditor = false;
+        shortcutError = null;
+      } else if (showFoldersPanel) {
         showFoldersPanel = false;
       } else if (pastedPreviewUrl || pastedSourcePath || pastedBase64) {
         clearVisualSearch();
@@ -805,6 +862,10 @@
       } else if (isTauri) {
         void commands.dismissSpotlight();
       }
+      return;
+    }
+
+    if (showShortcutEditor && document.activeElement !== inputEl) {
       return;
     }
 
@@ -1053,13 +1114,26 @@
       </div>
 
       <div class="toolbar-right">
+        {#if activeRoot}
+          <button
+            type="button"
+            class="source-filter-pill"
+            title={t.allSources}
+            onclick={() => {
+              filterRootId = null;
+              void runSearch(query);
+            }}
+          >
+            {t.filteringSource(basename(activeRoot.path))} ×
+          </button>
+        {/if}
         <span class="library-count">
           {totalUnits} {totalUnits === 1 ? t.itemSingular : t.itemPlural} {t.indexedSuffix}
         </span>
         {#if watchedRoots.length > 0}
           <button
             type="button"
-            class={["text-action", showFoldersPanel && "active-link"]}
+            class={["text-action", (showFoldersPanel || filterRootId !== null) && "active-link"]}
             aria-expanded={showFoldersPanel}
             onclick={() => (showFoldersPanel = !showFoldersPanel)}
           >
@@ -1077,16 +1151,35 @@
     </div>
   {/if}
 
+  {#if visibleIndexingError}
+    <div class="indexing-error-banner" role="alert">
+      <span>{t.indexingErrorPrefix} {visibleIndexingError}</span>
+      <button
+        type="button"
+        class="text-action"
+        onclick={() => (dismissedIndexingError = visibleIndexingError)}
+      >
+        {t.dismiss}
+      </button>
+    </div>
+  {/if}
+
   {#if showFoldersPanel && watchedRoots.length > 0}
     <section class="folders-drawer" aria-label={t.sources}>
       <div class="folders-list">
         {#each watchedRoots as root (root.id)}
-          <div class="folder-row">
-            <div class="folder-info">
+          <div class={["folder-row", filterRootId === root.id && "filtered"]}>
+            <button
+              type="button"
+              class="folder-select-btn"
+              title={t.filterBySource}
+              aria-pressed={filterRootId === root.id}
+              onclick={() => toggleRootFilter(root.id)}
+            >
               <span class="folder-name">{basename(root.path)}</span>
               <span class="folder-kind">{root.enabled ? t.watchedFolderBadge : t.addedFilesBadge}</span>
               <span class="folder-path">{root.path}</span>
-            </div>
+            </button>
             <div class="folder-row-right">
               <span class="folder-count">
                 {root.asset_count} {root.asset_count === 1 ? t.fileSingular : t.filePlural}
@@ -1265,6 +1358,18 @@
     </div>
 
     <div class="footer-right">
+      <button
+        type="button"
+        class="shortcut-trigger"
+        title={t.changeShortcutTitle}
+        aria-expanded={showShortcutEditor}
+        onclick={() => {
+          shortcutError = null;
+          showShortcutEditor = !showShortcutEditor;
+        }}
+      >
+        {shortcutLabel}
+      </button>
       <span class="footer-hints">
         {t.spotlightHints(shortcutLabel)}
       </span>
@@ -1276,5 +1381,51 @@
         {themeLabel(theme)}
       </button>
     </div>
+
+    {#if showShortcutEditor}
+      <div class="shortcut-popover" role="dialog" aria-label={t.shortcutLabel}>
+        <span class="shortcut-popover-title">{t.shortcutLabel}</span>
+        <div class="shortcut-preset-row">
+          {#each ["alt+space", "ctrl+shift+f", "ctrl+alt+f"] as preset}
+            <button
+              type="button"
+              class="theme-toggle"
+              onclick={() => void saveShortcut(preset)}
+            >
+              {formatShortcutLabel(preset)}
+            </button>
+          {/each}
+        </div>
+        <form
+          class="shortcut-form"
+          onsubmit={(e) => {
+            e.preventDefault();
+            void saveShortcut();
+          }}
+        >
+          <input
+            type="text"
+            class="shortcut-input"
+            bind:value={shortcutDraft}
+            placeholder="alt+space"
+            spellcheck="false"
+          />
+          <button type="submit" class="primary-action">{t.shortcutApply}</button>
+          <button
+            type="button"
+            class="text-action"
+            onclick={() => {
+              showShortcutEditor = false;
+              shortcutError = null;
+            }}
+          >
+            {t.cancelBtn}
+          </button>
+        </form>
+        {#if shortcutError}
+          <span class="shortcut-error">{shortcutError}</span>
+        {/if}
+      </div>
+    {/if}
   </footer>
 </div>
