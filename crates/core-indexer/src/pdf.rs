@@ -1,8 +1,7 @@
 use crate::IndexerError;
-use crate::ntfs::open_shared_readonly;
+use crate::ntfs::open_shared_readonly_with_retry;
 use image::DynamicImage;
 use pdfium_render::prelude::*;
-use std::io::Read;
 use std::path::Path;
 
 pub struct ExtractedPdfPage {
@@ -12,8 +11,8 @@ pub struct ExtractedPdfPage {
     pub rendered: Option<DynamicImage>,
 }
 
-/// Stream PDF pages one at a time so huge textbooks (500-1500 pages) never hold
-/// hundreds of uncompressed RGBA bitmaps in RAM simultaneously.
+/// Stream PDF pages one at a time via `load_pdf_from_reader` so huge PDFs never
+/// duplicate their entire file size or page bitmaps in heap RAM simultaneously.
 pub fn for_each_pdf_page<F>(
     pdfium: &Pdfium,
     path: &Path,
@@ -22,12 +21,9 @@ pub fn for_each_pdf_page<F>(
 where
     F: FnMut(ExtractedPdfPage) -> Result<(), IndexerError>,
 {
-    let mut file = open_shared_readonly(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-
+    let file = open_shared_readonly_with_retry(path)?;
     let doc = pdfium
-        .load_pdf_from_byte_slice(&bytes, None)
+        .load_pdf_from_reader(file, None)
         .map_err(|e| IndexerError::Pdf(e.to_string()))?;
 
     let page_count = doc.pages().len() as u32;
@@ -71,19 +67,4 @@ where
         })?;
     }
     Ok(page_count)
-}
-
-/// Extract per-page UTF-8 text and rasterize to 640px width whenever a page
-/// contains vector paths (`PdfPageObject::Path`), embedded images, or low text
-/// density (< 120 chars). Reads bytes with `FILE_SHARE_READ|WRITE|DELETE`.
-pub fn extract_pdf_pages(
-    pdfium: &Pdfium,
-    path: &Path,
-) -> Result<Vec<ExtractedPdfPage>, IndexerError> {
-    let mut out = Vec::new();
-    for_each_pdf_page(pdfium, path, |page| {
-        out.push(page);
-        Ok(())
-    })?;
-    Ok(out)
 }

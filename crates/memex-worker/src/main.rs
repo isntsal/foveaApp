@@ -44,7 +44,13 @@ struct WorkerState {
 }
 
 fn open_image_any_format(path: &Path) -> Result<image::DynamicImage> {
-    let reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let file = core_indexer::open_shared_readonly_with_retry(path)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(io::BufReader::new(file)).with_guessed_format()?;
+    reader.limits(limits);
     Ok(reader.decode()?)
 }
 

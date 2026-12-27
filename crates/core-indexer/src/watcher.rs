@@ -133,6 +133,16 @@ pub fn reconcile_directory_diff(
         }
     }
 
+    // Only run the missing-file differential when the root directory itself is reachable
+    // so an unplugged external drive never wipes the user's index.
+    if root_path.is_dir() {
+        for db_rel in db.list_active_rel_paths_for_root(root_id)? {
+            if !seen_rel.contains(&db_rel) {
+                let _ = db.mark_missing(root_id, &db_rel, now_ms)?;
+            }
+        }
+    }
+
     // Purge only tombstones strictly older than window.
     let _ = db.purge_expired_tombstones(now_ms - TOMBSTONE_WINDOW_MS)?;
     Ok((unchanged, reconciled, needs_ingest))
@@ -261,6 +271,32 @@ mod tests {
         let (total_assets, _, pending) = db.stats_counts()?;
         assert_eq!(total_assets, 1);
         assert_eq!(pending, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn reconcile_directory_diff_marks_offline_deleted_files_missing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let data = tmp.path().join("data");
+        let docs = tmp.path().join("docs");
+        fs::create_dir_all(&docs)?;
+        let f1 = docs.join("keep.md");
+        let f2 = docs.join("gone.md");
+        fs::write(&f1, b"keep")?;
+        fs::write(&f2, b"gone")?;
+
+        let db = MemexDb::open(&data)?;
+        let root_id = db.register_root(&docs)?;
+        let (_, _, queued) = reconcile_directory_diff(&db, root_id, &docs, 10_000)?;
+        assert_eq!(queued, 2);
+
+        fs::remove_file(&f2)?;
+        let _ = reconcile_directory_diff(&db, root_id, &docs, 20_000)?;
+        let active = db.list_active_rel_paths_for_root(root_id)?;
+        assert_eq!(active, vec!["keep.md".to_string()]);
+        let (total_assets, _, _) = db.stats_counts()?;
+        assert_eq!(total_assets, 1);
         Ok(())
     }
 }

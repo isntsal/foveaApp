@@ -38,10 +38,31 @@ pub struct BoardUpdatedEvent(pub BoardUpdatedPayload);
 #[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
 pub struct ModelDownloadProgressEvent(pub ModelDownloadProgress);
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis().min(i64::MAX as u128) as i64)
+}
+
+const MAX_PREVIEW_EXCERPT_CHARS: usize = 16_384;
+const MAX_COPY_TEXT_BYTES: usize = 2 * 1024 * 1024;
+
+fn truncate_preview_chars(text: &mut String) {
+    if let Some((byte_idx, _)) = text.char_indices().nth(MAX_PREVIEW_EXCERPT_CHARS) {
+        text.truncate(byte_idx);
+        text.push_str("\n\n[… truncated in preview]");
+    }
+}
+
+fn floor_utf8_boundary(s: &str, max_bytes: usize) -> usize {
+    if max_bytes >= s.len() {
+        return s.len();
+    }
+    let mut idx = max_bytes;
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
 }
 
 fn now_nanos() -> u128 {
@@ -325,9 +346,12 @@ pub fn attach_watcher_and_scan_root(
 
     std::thread::spawn(move || {
         let files = collect_supported_files_in_dir(&dir);
+        let mut seen_rel = HashSet::with_capacity(files.len());
         let mut any_queued = false;
+        let mut aborted = false;
         for full in files {
             if state.exiting.load(Ordering::Relaxed) {
+                aborted = true;
                 break;
             }
             let Some(kind) = classify_kind(&full) else {
@@ -337,6 +361,7 @@ pub fn attach_watcher_and_scan_root(
                 continue;
             };
             let rel_path = rel.to_string_lossy().replace('\\', "/");
+            seen_rel.insert(rel_path.clone());
             // Read file metadata + BLAKE3 hash WITHOUT locking SQLite.
             let Ok(id) = core_indexer::read_file_identity_with_retry(&full) else {
                 continue;
@@ -359,7 +384,17 @@ pub fn attach_watcher_and_scan_root(
             }
         }
         if let Ok(db) = state.db.lock() {
-            let _ = db.purge_expired_tombstones(now_ms() - core_indexer::TOMBSTONE_WINDOW_MS);
+            let ts = now_ms();
+            if !aborted && dir.is_dir()
+                && let Ok(active_rels) = db.list_active_rel_paths_for_root(root_id)
+            {
+                for db_rel in active_rels {
+                    if !seen_rel.contains(&db_rel) {
+                        let _ = db.mark_missing(root_id, &db_rel, ts);
+                    }
+                }
+            }
+            let _ = db.purge_expired_tombstones(ts - core_indexer::TOMBSTONE_WINDOW_MS);
         }
         if any_queued {
             spawn_background_drain(app, state);
@@ -787,7 +822,11 @@ pub async fn get_unit_detail(
     let st = Arc::clone(state.inner());
     run_blocking(move || {
         let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.get_unit_detail(unit_id).map_err(|e| e.to_string())
+        let mut detail = db.get_unit_detail(unit_id).map_err(|e| e.to_string())?;
+        if let Some(ref mut d) = detail {
+            truncate_preview_chars(&mut d.extracted_text);
+        }
+        Ok(detail)
     })
     .await
 }
@@ -807,6 +846,9 @@ pub async fn copy_unit_text(
         };
         let (payload, label) = if detail.extracted_text.trim().is_empty() {
             (detail.abs_path, "Copied file path".to_string())
+        } else if detail.extracted_text.len() > MAX_COPY_TEXT_BYTES {
+            let cut = floor_utf8_boundary(&detail.extracted_text, MAX_COPY_TEXT_BYTES);
+            (detail.extracted_text[..cut].to_string(), "Copied text".to_string())
         } else {
             (detail.extracted_text, "Copied text".to_string())
         };

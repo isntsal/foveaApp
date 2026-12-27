@@ -10,8 +10,11 @@ pub use model_manager::{
     DEFAULT_MANIFEST_URL, check_local_models, download_manifest_resumable, fetch_manifest,
     resolve_vision_model_path, sha256_file,
 };
-pub use ntfs::{FileIdentity, classify_kind, open_shared_readonly, read_file_identity_with_retry};
-pub use pdf::{ExtractedPdfPage, extract_pdf_pages, for_each_pdf_page};
+pub use ntfs::{
+    FileIdentity, classify_kind, open_shared_readonly, open_shared_readonly_with_retry,
+    read_file_identity_with_retry,
+};
+pub use pdf::{ExtractedPdfPage, for_each_pdf_page};
 pub use pipeline::{
     BOUNDED_BATCH_CAPACITY, DrainStats, ProcessedJob, commit_processed_job, drain_pending_jobs,
     execute_job,

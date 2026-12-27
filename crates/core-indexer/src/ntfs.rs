@@ -44,6 +44,25 @@ pub fn open_shared_readonly(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Opens a file with Zero-Lock-In sharing flags and retries briefly on Windows
+/// sharing violations (`os error 32`).
+pub fn open_shared_readonly_with_retry(path: &Path) -> io::Result<File> {
+    let mut attempt = 0usize;
+    loop {
+        match open_shared_readonly(path) {
+            Ok(f) => return Ok(f),
+            Err(err)
+                if err.raw_os_error() == Some(32)
+                    && attempt < SHARING_VIOLATION_BACKOFF_MS.len() =>
+            {
+                std::thread::sleep(Duration::from_millis(SHARING_VIOLATION_BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 #[cfg(windows)]
 fn read_ntfs_file_id(file: &File) -> io::Result<(i64, [u8; 16])> {
     use core::mem::size_of;
@@ -73,17 +92,7 @@ fn read_ntfs_file_id(_file: &File) -> io::Result<(i64, [u8; 16])> {
 }
 
 pub fn read_file_identity_with_retry(path: &Path) -> Result<FileIdentity, IndexerError> {
-    let mut attempt = 0usize;
-    let file = loop {
-        match open_shared_readonly(path) {
-            Ok(f) => break f,
-            Err(err) if err.raw_os_error() == Some(32) && attempt < SHARING_VIOLATION_BACKOFF_MS.len() => {
-                std::thread::sleep(Duration::from_millis(SHARING_VIOLATION_BACKOFF_MS[attempt]));
-                attempt += 1;
-            }
-            Err(err) => return Err(IndexerError::Io(err)),
-        }
-    };
+    let file = open_shared_readonly_with_retry(path)?;
 
     let meta = fs::metadata(path)?;
     let size_bytes = meta.len() as i64;

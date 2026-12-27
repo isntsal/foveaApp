@@ -306,6 +306,9 @@ pub fn run() {
                     .and_then(|db| db.list_roots_with_counts().ok())
                     .unwrap_or_default();
                 for r in roots {
+                    if boot_state.exiting.load(Ordering::Relaxed) {
+                        break;
+                    }
                     if r.enabled {
                         let dir = PathBuf::from(&r.path);
                         if dir.is_dir() {
@@ -316,7 +319,37 @@ pub fn run() {
                                 dir,
                             );
                         }
+                    } else {
+                        let rels = boot_state
+                            .db
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.list_active_rel_paths_for_root(r.id).ok())
+                            .unwrap_or_default();
+                        let root_path = PathBuf::from(&r.path);
+                        let mut missing_rels = Vec::new();
+                        for rel in rels {
+                            let full = root_path.join(rel.replace('/', "\\"));
+                            let volume_present =
+                                full.ancestors().last().is_none_or(|a| a.exists());
+                            if volume_present && !full.is_file() {
+                                missing_rels.push(rel);
+                            }
+                        }
+                        if !missing_rels.is_empty()
+                            && let Ok(db) = boot_state.db.lock()
+                        {
+                            let ts = commands::now_ms();
+                            for rel in missing_rels {
+                                let _ = db.mark_missing(r.id, &rel, ts);
+                            }
+                        }
                     }
+                }
+                if let Ok(db) = boot_state.db.lock() {
+                    let _ = db.purge_expired_tombstones(
+                        commands::now_ms() - core_indexer::TOMBSTONE_WINDOW_MS,
+                    );
                 }
                 spawn_background_drain(boot_app, boot_state);
             });
