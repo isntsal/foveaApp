@@ -122,9 +122,6 @@
       });
     }
 
-    const drawCanvas = document.createElement("canvas");
-    const ctx = drawCanvas.getContext("2d")!;
-
     const provider: CardTextureProvider = {
       async loadBitmap(
         thumbKey: string,
@@ -134,6 +131,8 @@
         if (signal.aborted) {
           throw new DOMException("aborted", "AbortError");
         }
+        const drawCanvas = document.createElement("canvas");
+        const ctx = drawCanvas.getContext("2d")!;
         const idx = Number.parseInt(thumbKey.replace("stress_", ""), 10) || 0;
         const w = size;
         const h = Math.round(size * 0.75);

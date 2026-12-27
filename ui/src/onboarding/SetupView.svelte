@@ -238,6 +238,18 @@
       // ignore storage errors
     }
 
+    if (!isTauri) {
+      const params = new URLSearchParams(window.location.search);
+      const qTheme = params.get("theme");
+      if (qTheme === "paper" || qTheme === "charcoal" || qTheme === "auto") {
+        applyTheme(qTheme);
+      }
+      const qLang = params.get("lang");
+      if (qLang === "en" || qLang === "es") {
+        setLang(qLang);
+      }
+    }
+
     void refreshStatus();
 
     let unlisten: (() => void) | null = null;

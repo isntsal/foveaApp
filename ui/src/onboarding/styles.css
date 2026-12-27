@@ -36,7 +36,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px 24px;
+  padding: 12px 22px;
   overflow-y: auto;
 }
 
@@ -46,10 +46,10 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 34px 28px 20px;
+  padding: 20px 26px 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .setup-intro {
@@ -120,7 +120,7 @@
   grid-template-columns: minmax(0, 1fr) 78px 118px;
   align-items: center;
   gap: 12px;
-  padding: 7px 12px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -189,8 +189,8 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid var(--border-strong);
-  margin-top: 4px;
-  padding-top: 12px;
+  margin-top: 2px;
+  padding-top: 10px;
 }
 
 .setup-pillar {
