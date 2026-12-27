@@ -6,7 +6,10 @@ pub mod siglip;
 
 pub use env::{build_cpu_session, build_directml_session, is_directml_available, shared_ort_env};
 pub use memory::{compact_process_heaps, read_process_memory_mb};
-pub use ocr::OcrEngine;
+pub use ocr::{
+    OCR_MAX_SIDE, OCR_TILE_OVERLAP, OCR_TILE_WINDOW, OcrEngine, OcrModelFiles, OcrPipelineProfile,
+    OcrVariant, resolve_ocr_models,
+};
 pub use preprocess::{
     LETTERBOX_RATIO_THRESHOLD, SIGLIP_IMAGE_SIZE, cosine_similarity, dequantize_i8_unit,
     l2_normalize, preprocess_siglip_image, quantize_i8,
