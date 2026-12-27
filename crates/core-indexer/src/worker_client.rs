@@ -93,6 +93,26 @@ impl WorkerClient {
         self.peak_private_mb
     }
 
+    pub fn is_running(&mut self) -> bool {
+        match &mut self.running {
+            Some(w) => w.child.try_wait().ok().flatten().is_none(),
+            None => false,
+        }
+    }
+
+    /// Replace worker configuration (e.g. immediately after first-run model download)
+    /// and restart on next call so updated model paths take effect without restarting Fovea.
+    pub fn update_config(&mut self, config: WorkerConfig) {
+        let changed = self.config.text_model != config.text_model
+            || self.config.tokenizer != config.tokenizer
+            || self.config.vision_model != config.vision_model
+            || self.config.models_dir != config.models_dir;
+        self.config = config;
+        if changed {
+            self.shutdown();
+        }
+    }
+
     fn ensure_running(&mut self) -> Result<&mut RunningWorker, IndexerError> {
         let alive = match &mut self.running {
             Some(w) => w.child.try_wait().ok().flatten().is_none(),
@@ -120,10 +140,16 @@ impl WorkerClient {
         if let Some(vm) = &self.config.vision_model {
             cmd.arg("--vision-model").arg(vm);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| {
                 IndexerError::Worker(format!(

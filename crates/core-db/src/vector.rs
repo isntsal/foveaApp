@@ -141,6 +141,17 @@ impl VectorStore {
         Ok(guard.base_view.as_ref().map_or(0, Index::size))
     }
 
+    pub fn contains_in_base(&self, unit_id: u64) -> Result<bool, DbError> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| DbError::Integrity("vector store lock poisoned".into()))?;
+        Ok(guard
+            .base_view
+            .as_ref()
+            .is_some_and(|base| base.contains(unit_id)))
+    }
+
     pub fn search(
         &self,
         query_i8: &[i8; EMBEDDING_DIM],

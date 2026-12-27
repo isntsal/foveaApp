@@ -11,10 +11,16 @@ pub use model_manager::{
     resolve_vision_model_path, sha256_file,
 };
 pub use ntfs::{FileIdentity, classify_kind, open_shared_readonly, read_file_identity_with_retry};
-pub use pdf::{ExtractedPdfPage, extract_pdf_pages};
-pub use pipeline::{DrainStats, drain_pending_jobs};
+pub use pdf::{ExtractedPdfPage, extract_pdf_pages, for_each_pdf_page};
+pub use pipeline::{
+    BOUNDED_BATCH_CAPACITY, DrainStats, ProcessedJob, commit_processed_job, drain_pending_jobs,
+    execute_job,
+};
 pub use thumbs::{compute_dominant_rgb, generate_thumbnails};
-pub use watcher::{TOMBSTONE_WINDOW_MS, reconcile_directory_diff, start_watcher};
+pub use watcher::{
+    TOMBSTONE_WINDOW_MS, collect_supported_files_in_dir, reconcile_directory_diff,
+    reconcile_single_file, start_watcher,
+};
 pub use worker_client::{OcrDevice, WorkerClient, WorkerConfig};
 
 use thiserror::Error;

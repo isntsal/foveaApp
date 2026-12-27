@@ -1,10 +1,10 @@
 # Fovea — Hoja de Ruta y Bitácora de Pruebas
 
-> **Rama estable:** `main` (etiqueta base `v1.0.0`) · **Alcance actual:** Windows 10 y Windows 11 (`x64`)
+> **Rama estable:** `main` (etiqueta actual `v1.0.1`, base `v1.0.0`) · **Alcance actual:** Windows 10 y Windows 11 (`x64`)
 
-## 1. Estado actual (`v1.0.0`)
+## 1. Estado actual (`v1.0.1`)
 
-- **Aplicación local:** instalada en `%LOCALAPPDATA%\Fovea` (`tauri-app.exe` + `resources\memex-worker.exe`, `DirectML.dll`, `pdfium.dll`). Los modelos se descargan una sola vez en `%LOCALAPPDATA%\Fovea\models` al primer arranque.
+- **Binario release local actualizado:** `%LOCALAPPDATA%\memex-dev\target\release\tauri-app.exe` + `memex-worker.exe` (usa datos locales de desarrollo en `%LOCALAPPDATA%\memex-dev\app_data`). *(La copia instalada en `%LOCALAPPDATA%\Fovea` sigue en `v1.0.0` hasta generar/reinstalar un nuevo paquete release).*
 - **CDN de modelos (R2):** `https://models.usefovea.app` **activo** (`BASELINE_P2_FP16`, `312.21 MiB`, `6` archivos verificados por `SHA-256` con soporte `HTTP 206` reanudable).
 - **Web pública:** `https://usefovea.app` en modo pausa **Private Beta** (sin enlaces de descarga). La landing completa permanece intacta en `landing/`.
 - **Respaldo histórico Fases 0–4:** `%LOCALAPPDATA%\memex-dev\archive_fases_0_4.zip` (incluye `explicacion_fases/`, `docs/screenshots/` y `scripts/bench/`).
@@ -58,5 +58,8 @@ pnpm tauri build --config crates/tauri-app/tauri.conf.json --config "$env:LOCALA
 ## 5. Bitácora de pruebas (*Dogfooding*)
 
 | Fecha | Área | Hallazgo / Fricción | Prioridad | Estado |
-| :--- | :--- | :--- | :---: | :---: |
-| | | | | |
+| :--- | :--- | :--- | :---: | :--- |
+| 2026-12-26 | Ventanas / Board | Spatial Board quedaba bloqueado e imposible de cerrar sin Task Manager (deadlock WebView2 en hilo principal). | Alta | Resuelto (`v1.0.1`): comandos async, creación off-thread, cierre limpio a tray (`< 80 MB`) y `Ctrl+Q`. |
+| 2026-12-26 | Ingesta / Portapapeles | `Add folder` parecía vacío en Windows (`FOS_PICKFOLDERS`); pegar múltiples archivos (`Ctrl+V`) solo tomaba el último y fallaba en `.bin`. | Alta | Resuelto (`v1.0.1`): `Añadir archivos` + `Vigilar carpeta`, `CF_HDROP` Win32 multifichero, Drag & Drop y decodificación por firma en `memex-worker`. |
+| 2026-12-26 | Worker / Búsqueda | Consola CMD emergente al escribir 1 letra; vectores sin compactar no se rehidrataban al reiniciar; falsos positivos por stopwords/ruido; búsqueda congelada 60 s cuando un PDF pesado indexaba de fondo. | Alta | Resuelto (`v1.0.1`): `CREATE_NO_WINDOW`, rehidratación en `MemexDb::open()`, prompt SigLIP 2 + filtro de contraste invariante + stopwords FTS5 + `query_worker` dedicado + streaming PDF página por página + watchdog con bandera `busy`. |
+| 2026-12-26 | UX / Idioma | Interfaz solo en inglés sin cambio voluntario y dificultad para entender el flujo inicial. | Media | Resuelto (`v1.0.1`): selector `EN \| ES` sincronizado entre ventanas, diálogos Windows localizados y reescritura de [guias/CASO_DE_USO_Y_PRUEBAS.md](./guias/CASO_DE_USO_Y_PRUEBAS.md). |

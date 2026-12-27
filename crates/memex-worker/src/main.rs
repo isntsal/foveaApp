@@ -1,13 +1,13 @@
 use anyhow::Result;
 use clap::Parser;
-use core_indexer::{extract_pdf_pages, generate_thumbnails};
+use core_indexer::{for_each_pdf_page, generate_thumbnails};
 use core_inference::{OcrEngine, SiglipTextEncoder, SiglipVisionEncoder, quantize_i8};
 use memex_types::{IndexedUnitData, WorkerRequest, WorkerResponse};
 use pdfium_render::prelude::Pdfium;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
@@ -43,6 +43,11 @@ struct WorkerState {
     pdfium: Option<Pdfium>,
 }
 
+fn open_image_any_format(path: &Path) -> Result<image::DynamicImage> {
+    let reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    Ok(reader.decode()?)
+}
+
 impl WorkerState {
     fn new(args: Args) -> Self {
         Self {
@@ -56,16 +61,22 @@ impl WorkerState {
 
     fn ensure_text(&mut self) -> Result<&mut SiglipTextEncoder> {
         if self.text.is_none() {
-            let model = self
-                .args
-                .text_model
-                .clone()
-                .unwrap_or_else(|| self.args.models_dir.join("text_model_int8.onnx"));
-            let tok = self
-                .args
-                .tokenizer
-                .clone()
-                .unwrap_or_else(|| self.args.models_dir.join("tokenizer.json"));
+            let model = self.args.text_model.clone().unwrap_or_else(|| {
+                let pruned = self.args.models_dir.join("text_model_pruned_int8.onnx");
+                if pruned.is_file() {
+                    pruned
+                } else {
+                    self.args.models_dir.join("text_model_int8.onnx")
+                }
+            });
+            let tok = self.args.tokenizer.clone().unwrap_or_else(|| {
+                let pruned = self.args.models_dir.join("tokenizer_pruned.json");
+                if pruned.is_file() {
+                    pruned
+                } else {
+                    self.args.models_dir.join("tokenizer.json")
+                }
+            });
             self.text = Some(SiglipTextEncoder::load(&model, &tok, 4)?);
         }
         Ok(self.text.as_mut().unwrap())
@@ -121,7 +132,7 @@ impl WorkerState {
                 ))
             }
             WorkerRequest::EmbedImage { path } => {
-                let img = image::open(Path::new(&path))?;
+                let img = open_image_any_format(Path::new(&path))?;
                 let vec_f32 = self.ensure_vision()?.encode_image(&img)?;
                 let vec_i8 = quantize_i8(&vec_f32).to_vec();
                 Ok((WorkerResponse::ImageEmbedding { vec_int8: vec_i8 }, false))
@@ -131,7 +142,7 @@ impl WorkerState {
                 cache_dir,
                 thumb_key,
             } => {
-                let img = image::open(Path::new(&path))?;
+                let img = open_image_any_format(Path::new(&path))?;
                 let width = img.width();
                 let height = img.height();
                 let dominant_rgb = generate_thumbnails(&img, Path::new(&cache_dir), &thumb_key)?;
@@ -155,19 +166,28 @@ impl WorkerState {
                 cache_dir,
                 blake3_hex,
             } => {
-                let pages = extract_pdf_pages(self.ensure_pdfium()?, Path::new(&path))?;
-                let page_count = pages.len() as u32;
-                let mut dominant_rgb: Option<u32> = None;
-                let mut units = Vec::with_capacity(pages.len());
+                // Ensure PDFium and Vision are initialized before streaming pages so we
+                // can hold disjoint mutable/immutable borrows cleanly and drop each page
+                // bitmap immediately after thumbnailing + vision embedding.
+                let _ = self.ensure_pdfium()?;
+                let _ = self.ensure_vision()?;
+                let pdfium = self.pdfium.as_ref().unwrap();
+                let vision = self.vision.as_mut().unwrap();
 
-                for page in pages {
+                let mut dominant_rgb: Option<u32> = None;
+                let mut units = Vec::new();
+                let cache_path = Path::new(&cache_dir);
+
+                let page_count = for_each_pdf_page(pdfium, Path::new(&path), |page| {
                     let (thumb_key, vec_int8) = if let Some(img) = page.rendered {
                         let key = format!("{blake3_hex}_p{}", page.page_index);
-                        let dom = generate_thumbnails(&img, Path::new(&cache_dir), &key)?;
+                        let dom = generate_thumbnails(&img, cache_path, &key)?;
                         if dominant_rgb.is_none() {
                             dominant_rgb = Some(dom);
                         }
-                        let vec_f32 = self.ensure_vision()?.encode_image(&img)?;
+                        let vec_f32 = vision
+                            .encode_image(&img)
+                            .map_err(|e| core_indexer::IndexerError::Worker(e.to_string()))?;
                         (Some(key), Some(quantize_i8(&vec_f32).to_vec()))
                     } else {
                         (None, None)
@@ -178,7 +198,9 @@ impl WorkerState {
                         thumb_key,
                         vec_int8,
                     });
-                }
+                    Ok(())
+                })?;
+
                 Ok((
                     WorkerResponse::PdfIndexed {
                         page_count,
@@ -197,12 +219,18 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let timeout = args.idle_timeout_secs;
     let last_active = Arc::new(AtomicU64::new(now_secs()));
+    let busy = Arc::new(AtomicBool::new(false));
 
     if timeout > 0 {
         let watcher_ts = Arc::clone(&last_active);
+        let watcher_busy = Arc::clone(&busy);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
+                if watcher_busy.load(Ordering::SeqCst) {
+                    // Never terminate mid-request while indexing a large multi-page PDF.
+                    continue;
+                }
                 let elapsed = now_secs().saturating_sub(watcher_ts.load(Ordering::Relaxed));
                 if elapsed >= timeout {
                     // Process exit lets the Windows kernel reclaim 100% of DirectML & PDFium memory.
@@ -223,6 +251,7 @@ fn main() -> Result<()> {
         if trimmed.is_empty() {
             continue;
         }
+        busy.store(true, Ordering::SeqCst);
         last_active.store(now_secs(), Ordering::Relaxed);
 
         let (resp, should_exit) = match serde_json::from_str::<WorkerRequest>(trimmed) {
@@ -244,6 +273,7 @@ fn main() -> Result<()> {
         };
 
         last_active.store(now_secs(), Ordering::Relaxed);
+        busy.store(false, Ordering::SeqCst);
         writeln!(out, "{}", serde_json::to_string(&resp)?)?;
         out.flush()?;
 

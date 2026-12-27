@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { open } from "@tauri-apps/plugin-dialog";
   import { commands, events } from "../bindings";
+  import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
   import type {
     AssetKind,
+    ImportPathsResult,
     IndexingProgress_Serialize as IndexingProgress,
     SearchFilter_Deserialize as SearchFilter,
     SearchHit_Serialize as SearchHit,
     UnitDetail_Serialize as UnitDetail,
+    WatchedRootInfo,
   } from "../bindings";
 
   type FilterChoice = "all" | AssetKind;
@@ -15,6 +17,8 @@
 
   const isTauri =
     typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
 
   let query = $state("");
   let filterKind = $state<FilterChoice>("all");
@@ -24,24 +28,43 @@
   let elapsedMs = $state(0);
   let usedSemantic = $state(false);
   let totalUnits = $state(0);
+  let watchedRoots = $state<WatchedRootInfo[]>([]);
+  let showFoldersPanel = $state(false);
+  let pickingFolder = $state(false);
+  let pickingFiles = $state(false);
+  let isDraggingOver = $state(false);
   let shortcutLabel = $state("Alt+Space");
   let toast = $state<string | null>(null);
+  let searching = $state(false);
+  let lastSearchedQuery = $state("");
   let errorMessage = $state<string | null>(null);
   let pastedPreviewUrl = $state<string | null>(null);
+  let pastedSourcePath = $state<string | null>(null);
+  let pastedBase64 = $state<string | null>(null);
+  let pastedLabel = $state("Searching by pasted image similarity");
   let progress = $state<IndexingProgress | null>(null);
   let theme = $state<ThemeChoice>("paper");
+  let lang = $state<LangChoice>(loadSavedLang());
+  const t = $derived(STRINGS[lang]);
 
   let inputEl: HTMLInputElement | undefined = $state();
   let gridEl: HTMLDivElement | undefined = $state();
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastProgressRefreshMs = 0;
   let searchToken = 0;
 
   const selectedHit = $derived(hits[selectedIndex] ?? null);
 
   function basename(relPath: string): string {
-    const parts = relPath.split(/[\\/]/);
+    const parts = relPath.split(/[\\/]/).filter(Boolean);
     return parts[parts.length - 1] || relPath;
+  }
+
+  function isImagePath(path: string): boolean {
+    const dot = path.lastIndexOf(".");
+    if (dot < 0) return false;
+    return IMAGE_EXTS.has(path.slice(dot + 1).toLowerCase());
   }
 
   function thumbUrl(size: 256 | 640, key: string): string {
@@ -65,7 +88,7 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast = null;
-    }, 2000);
+    }, 2800);
   }
 
   function applyTheme(next: ThemeChoice) {
@@ -88,10 +111,61 @@
     applyTheme(next);
   }
 
+  function setLang(next: LangChoice) {
+    lang = next;
+    saveLang(next);
+  }
+
   function themeLabel(choice: ThemeChoice): string {
-    if (choice === "paper") return "Paper";
-    if (choice === "charcoal") return "Charcoal";
-    return "Auto";
+    if (choice === "paper") return t.themePaper;
+    if (choice === "charcoal") return t.themeCharcoal;
+    return t.themeAuto;
+  }
+
+  async function fileToBase64(file: File): Promise<string> {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const chunkSize = 0x8000;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function formatImportSummary(res: ImportPathsResult): string {
+    const parts: string[] = [];
+    if (res.folders_added > 0) {
+      parts.push(
+        res.folders_added === 1
+          ? t.importWatchingOne
+          : t.importWatchingMany(res.folders_added),
+      );
+    }
+    if (res.files_queued > 0) {
+      parts.push(
+        res.files_queued === 1
+          ? t.importIndexingOne
+          : t.importIndexingMany(res.files_queued),
+      );
+    }
+    if (res.files_already_indexed > 0 && res.files_queued === 0 && res.folders_added === 0) {
+      parts.push(
+        res.files_already_indexed === 1
+          ? t.importAlreadyOne
+          : t.importAlreadyMany(res.files_already_indexed),
+      );
+    }
+    if (parts.length === 0) {
+      if (res.unsupported_skipped > 0) {
+        return t.importNoSupported;
+      }
+      return t.importNothingNew;
+    }
+    if (res.unsupported_skipped > 0) {
+      parts.push(t.importSkipped(res.unsupported_skipped));
+    }
+    return parts.join(" · ");
   }
 
   // Safe static preview fixture shown ONLY when opened outside Tauri (e.g. browser visual QA).
@@ -276,9 +350,24 @@
     return thumbUrl(size, key);
   }
 
+  async function refreshAppStatus() {
+    if (!isTauri) return;
+    try {
+      const res = await commands.getAppStatus();
+      if (res.status === "ok") {
+        shortcutLabel = res.data.shortcut.replace("alt+space", "Alt+Space");
+        totalUnits = res.data.total_units;
+        watchedRoots = res.data.watched_roots;
+      }
+    } catch {
+      // ignore transient status errors
+    }
+  }
+
   async function runSearch(text: string) {
     const token = ++searchToken;
     errorMessage = null;
+    searching = true;
 
     if (!isTauri) {
       if (!demoData) demoData = makePreviewDemo();
@@ -298,28 +387,49 @@
       usedSemantic = Boolean(q);
       totalUnits = demoData.hits.length;
       detail = filtered[0] ? demoData.details[filtered[0].unit_id] : null;
+      lastSearchedQuery = text.trim();
+      searching = false;
       return;
     }
 
-    const res = await commands.searchAssets(text, currentFilter(), 60);
-    if (token !== searchToken) return;
-    if (res.status === "error") {
-      errorMessage = res.error;
-      return;
+    try {
+      const res = await commands.searchAssets(text, currentFilter(), 60);
+      if (token !== searchToken) return;
+      if (res.status === "error") {
+        errorMessage = res.error;
+        return;
+      }
+      hits = res.data.hits;
+      elapsedMs = res.data.elapsed_ms ?? 0;
+      usedSemantic = res.data.used_semantic;
+      totalUnits = res.data.total_indexed_units;
+      lastSearchedQuery = text.trim();
+      selectedIndex = 0;
+      await loadDetail(hits[0]?.unit_id ?? null);
+    } catch (err) {
+      if (token === searchToken) {
+        errorMessage = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      if (token === searchToken) {
+        searching = false;
+      }
     }
-    hits = res.data.hits;
-    elapsedMs = res.data.elapsed_ms ?? 0;
-    usedSemantic = res.data.used_semantic;
-    totalUnits = res.data.total_indexed_units;
-    selectedIndex = 0;
-    await loadDetail(hits[0]?.unit_id ?? null);
   }
 
   function scheduleSearch(text: string) {
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       void runSearch(text);
-    }, text.trim() ? 90 : 0);
+    }, text.trim() ? 160 : 0);
+  }
+
+  function resetSearchAndFilter() {
+    query = "";
+    filterKind = "all";
+    clearVisualStripOnly();
+    void runSearch("");
+    inputEl?.focus();
   }
 
   async function loadDetail(unitId: number | null) {
@@ -366,18 +476,26 @@
     }
     const res = await commands.pinUnitToBoard(selectedHit.unit_id, null);
     if (res.status === "ok") {
-      showToast("Pinned to board");
+      showToast(t.pinnedToBoard);
     } else {
       errorMessage = res.error;
     }
   }
 
-  function openBoardWindow() {
+  async function openBoardWindow() {
     if (!isTauri) {
       window.location.href = "/?view=canvas";
       return;
     }
-    void commands.openCanvas(null);
+    errorMessage = null;
+    try {
+      const res = await commands.openCanvas(null);
+      if (res.status === "error") {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function revealSelected() {
@@ -400,64 +518,254 @@
     }
   }
 
+  async function addFiles() {
+    if (!isTauri) {
+      showToast("Preview mode: file picker disabled");
+      return;
+    }
+    if (pickingFiles) return;
+    pickingFiles = true;
+    errorMessage = null;
+    try {
+      const res = await commands.pickFilesAndAdd(null, lang);
+      if (res.status === "ok") {
+        if (res.data) {
+          clearVisualStripOnly();
+          showToast(formatImportSummary(res.data));
+          await refreshAppStatus();
+          void runSearch(query);
+        }
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      pickingFiles = false;
+      inputEl?.focus();
+    }
+  }
+
   async function addFolder() {
     if (!isTauri) {
       showToast("Preview mode: folder picker disabled");
       return;
     }
-    const picked = await open({ directory: true, multiple: false });
-    if (typeof picked !== "string") return;
-    const res = await commands.addWatchedFolder(picked);
-    if (res.status === "ok") {
-      showToast(`Watching ${basename(res.data.path)}`);
-      void runSearch(query);
-    } else {
-      errorMessage = res.error;
+    if (pickingFolder) return;
+    pickingFolder = true;
+    errorMessage = null;
+    try {
+      const res = await commands.pickFolderAndAdd(lang);
+      if (res.status === "ok") {
+        if (res.data) {
+          showToast(t.watchingScanning(basename(res.data.path)));
+          await refreshAppStatus();
+          void runSearch(query);
+        }
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      pickingFolder = false;
+      inputEl?.focus();
     }
   }
 
-  function clearVisualSearch() {
+  async function removeFolder(rootId: number, path: string) {
+    if (!isTauri) return;
+    errorMessage = null;
+    try {
+      const res = await commands.removeWatchedFolder(rootId);
+      if (res.status === "ok") {
+        showToast(t.removedSource(basename(path)));
+        await refreshAppStatus();
+        void runSearch(query);
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function importLocalPaths(paths: string[]) {
+    if (!isTauri || paths.length === 0) return;
+    errorMessage = null;
+    try {
+      const res = await commands.importPaths(paths, null);
+      if (res.status === "ok") {
+        clearVisualStripOnly();
+        showToast(formatImportSummary(res.data));
+        await refreshAppStatus();
+        void runSearch(query);
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  function clearVisualStripOnly() {
     if (pastedPreviewUrl) {
       URL.revokeObjectURL(pastedPreviewUrl);
       pastedPreviewUrl = null;
     }
+    pastedSourcePath = null;
+    pastedBase64 = null;
+  }
+
+  function clearVisualSearch() {
+    clearVisualStripOnly();
     void runSearch(query);
   }
 
-  async function handlePaste(event: ClipboardEvent) {
-    const items = event.clipboardData?.items;
-    if (!items) return;
-    for (const item of items) {
-      if (item.type.startsWith("image/")) {
-        event.preventDefault();
-        const file = item.getAsFile();
-        if (!file) return;
-        if (pastedPreviewUrl) URL.revokeObjectURL(pastedPreviewUrl);
-        pastedPreviewUrl = URL.createObjectURL(file);
+  async function indexCurrentPastedImage() {
+    if (!isTauri) return;
+    errorMessage = null;
+    try {
+      if (pastedSourcePath) {
+        await importLocalPaths([pastedSourcePath]);
+        return;
+      }
+      const res = await commands.saveClipboardImageAndIndex(pastedBase64, null);
+      if (res.status === "ok") {
+        clearVisualStripOnly();
+        showToast(t.savedClipIndexing);
+        await refreshAppStatus();
+        void runSearch(query);
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
 
-        if (!isTauri) {
+  async function handleSmartClipboardPaste(event?: ClipboardEvent) {
+    if (!isTauri) {
+      const items = event?.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          event?.preventDefault();
+          const file = item.getAsFile();
+          if (!file) return;
+          clearVisualStripOnly();
+          pastedPreviewUrl = URL.createObjectURL(file);
           showToast("Visual query preview");
           return;
         }
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let binary = "";
-        for (let i = 0; i < bytes.length; i++) {
-          binary += String.fromCharCode(bytes[i]);
+      }
+      return;
+    }
+
+    errorMessage = null;
+    let domImageFile: File | null = null;
+    const items = event?.clipboardData?.items;
+    if (items) {
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          domImageFile = item.getAsFile();
+          break;
         }
-        const b64 = btoa(binary);
-        const res = await commands.searchByImageBytes(b64, currentFilter(), 60);
+      }
+    }
+
+    let inspection = { file_paths: [] as string[], has_bitmap: false };
+    try {
+      const res = await commands.inspectClipboard();
+      if (res.status === "ok") {
+        inspection = res.data;
+      }
+    } catch {
+      // Fall back to DOM clipboard image below.
+    }
+
+    if (inspection.file_paths.length >= 2) {
+      await importLocalPaths(inspection.file_paths);
+      return;
+    }
+
+    if (inspection.file_paths.length === 1) {
+      const singlePath = inspection.file_paths[0];
+      if (totalUnits === 0 || !isImagePath(singlePath)) {
+        await importLocalPaths([singlePath]);
+        return;
+      }
+      clearVisualStripOnly();
+      pastedSourcePath = singlePath;
+      pastedLabel = t.visualMatchFor(basename(singlePath));
+      if (domImageFile) {
+        pastedPreviewUrl = URL.createObjectURL(domImageFile);
+      }
+      const res = await commands.searchByImagePath(singlePath, currentFilter(), 60);
+      if (res.status === "ok") {
+        hits = res.data.hits;
+        elapsedMs = res.data.elapsed_ms ?? 0;
+        usedSemantic = true;
+        selectedIndex = 0;
+        await loadDetail(hits[0]?.unit_id ?? null);
+      } else {
+        errorMessage = res.error;
+      }
+      return;
+    }
+
+    if (domImageFile || inspection.has_bitmap) {
+      const b64 = domImageFile ? await fileToBase64(domImageFile) : null;
+      if (totalUnits === 0) {
+        const res = await commands.saveClipboardImageAndIndex(b64, null);
         if (res.status === "ok") {
-          hits = res.data.hits;
-          elapsedMs = res.data.elapsed_ms ?? 0;
-          usedSemantic = true;
-          selectedIndex = 0;
-          await loadDetail(hits[0]?.unit_id ?? null);
+          clearVisualStripOnly();
+          showToast(t.savedClipboardIndexing);
+          await refreshAppStatus();
+          void runSearch(query);
         } else {
           errorMessage = res.error;
         }
         return;
       }
+
+      clearVisualStripOnly();
+      pastedBase64 = b64;
+      pastedLabel = t.visualSearchDefault;
+      if (domImageFile) {
+        pastedPreviewUrl = URL.createObjectURL(domImageFile);
+      }
+      const res = b64
+        ? await commands.searchByImageBytes(b64, currentFilter(), 60)
+        : await commands.searchByClipboardImage(currentFilter(), 60);
+      if (res.status === "ok") {
+        hits = res.data.hits;
+        elapsedMs = res.data.elapsed_ms ?? 0;
+        usedSemantic = true;
+        selectedIndex = 0;
+        await loadDetail(hits[0]?.unit_id ?? null);
+      } else {
+        errorMessage = res.error;
+      }
+    }
+  }
+
+  function handlePaste(event: ClipboardEvent) {
+    const dt = event.clipboardData;
+    const plainText = dt?.getData("text/plain") ?? "";
+    const hasFilesOrImages =
+      (dt?.files && dt.files.length > 0) ||
+      Array.from(dt?.items ?? []).some(
+        (i) => i.kind === "file" || i.type.startsWith("image/"),
+      );
+
+    if (document.activeElement === inputEl && plainText.length > 0 && !hasFilesOrImages) {
+      return;
+    }
+
+    if (hasFilesOrImages || plainText.length === 0) {
+      event.preventDefault();
+      void handleSmartClipboardPaste(event);
     }
   }
 
@@ -469,9 +777,27 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
+    if (event.key.toLowerCase() === "q" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      if (isTauri) {
+        void commands.quitApp();
+      }
+      return;
+    }
+
+    if (event.key.toLowerCase() === "v" && (event.ctrlKey || event.metaKey)) {
+      if (document.activeElement !== inputEl) {
+        event.preventDefault();
+        void handleSmartClipboardPaste();
+        return;
+      }
+    }
+
     if (event.key === "Escape") {
       event.preventDefault();
-      if (pastedPreviewUrl) {
+      if (showFoldersPanel) {
+        showFoldersPanel = false;
+      } else if (pastedPreviewUrl || pastedSourcePath || pastedBase64) {
         clearVisualSearch();
       } else if (query.trim()) {
         query = "";
@@ -502,6 +828,18 @@
       event.preventDefault();
       void revealSelected();
     } else if (event.key === "Enter") {
+      if (
+        document.activeElement === inputEl &&
+        (searching || query.trim() !== lastSearchedQuery || (query.trim() && hits.length === 0))
+      ) {
+        event.preventDefault();
+        if (searchTimer) {
+          clearTimeout(searchTimer);
+          searchTimer = null;
+        }
+        void runSearch(query);
+        return;
+      }
       event.preventDefault();
       void openSelected();
     } else if (event.key.toLowerCase() === "c" && (event.ctrlKey || event.metaKey)) {
@@ -537,100 +875,248 @@
     inputEl?.focus();
     void runSearch("");
 
-    let unlisten: (() => void) | null = null;
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenDrag: (() => void) | null = null;
+
     if (isTauri) {
-      void commands.getAppStatus().then((res) => {
-        if (res.status === "ok") {
-          shortcutLabel = res.data.shortcut.replace("alt+space", "Alt+Space");
-          totalUnits = res.data.total_units;
-        }
-      });
+      void refreshAppStatus();
+
       void events.indexingProgressEvent
         .listen((ev) => {
           progress = ev.payload;
-          if (!ev.payload.active && ev.payload.indexed_session > 0) {
-            void runSearch(query);
+          const now = Date.now();
+          if (
+            !ev.payload.active ||
+            (ev.payload.indexed_session > 0 && now - lastProgressRefreshMs >= 650)
+          ) {
+            lastProgressRefreshMs = now;
+            void refreshAppStatus();
+            if (!pastedPreviewUrl && !pastedSourcePath && !pastedBase64) {
+              void runSearch(query);
+            }
           }
         })
         .then((fn) => {
-          unlisten = fn;
+          unlistenProgress = fn;
+        });
+
+      void import("@tauri-apps/api/webview")
+        .then(({ getCurrentWebview }) =>
+          getCurrentWebview().onDragDropEvent((ev) => {
+            if (ev.payload.type === "enter" || ev.payload.type === "over") {
+              isDraggingOver = true;
+            } else if (ev.payload.type === "leave") {
+              isDraggingOver = false;
+            } else if (ev.payload.type === "drop") {
+              isDraggingOver = false;
+              void importLocalPaths(ev.payload.paths);
+            }
+          }),
+        )
+        .then((fn) => {
+          unlistenDrag = fn;
+        })
+        .catch(() => {
+          // ignore if drag-drop listener unavailable
         });
     }
 
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === "fovea-lang" && (ev.newValue === "en" || ev.newValue === "es")) {
+        lang = ev.newValue;
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    document.documentElement.lang = lang;
+
     return () => {
+      window.removeEventListener("storage", onStorage);
       if (searchTimer) clearTimeout(searchTimer);
       if (toastTimer) clearTimeout(toastTimer);
-      if (pastedPreviewUrl) URL.revokeObjectURL(pastedPreviewUrl);
-      if (unlisten) unlisten();
+      clearVisualStripOnly();
+      if (unlistenProgress) unlistenProgress();
+      if (unlistenDrag) unlistenDrag();
     };
   });
+
+  const hasVisualQuery = $derived(
+    Boolean(pastedPreviewUrl || pastedSourcePath || pastedBase64),
+  );
 </script>
 
 <svelte:window onkeydown={handleKeydown} onpaste={handlePaste} />
 
 <div class="shell">
-  <header class="search-bar">
-    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-      <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
-      <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
-      <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
-      <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
-      <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
-    </svg>
+  <header class="masthead">
+    <div class="search-row">
+      <div class="brand-lockup" aria-hidden="true">
+        <svg class="brand-mark" viewBox="0 0 32 32">
+          <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
+          <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
+          <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
+          <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
+          <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
+        </svg>
+        <span class="brand-name">Fovea</span>
+      </div>
 
-    <div class="search-input-wrap">
-      <input
-        bind:this={inputEl}
-        bind:value={query}
-        oninput={() => scheduleSearch(query)}
-        class="search-input"
-        type="text"
-        spellcheck="false"
-        autocomplete="off"
-        placeholder="Search screenshots, diagrams, PDFs, or paste an image (Ctrl+V)"
-      />
+      <div class="search-input-wrap">
+        <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6" />
+          <path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" />
+        </svg>
+        <input
+          bind:this={inputEl}
+          bind:value={query}
+          oninput={() => scheduleSearch(query)}
+          class="search-input"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder={t.searchPlaceholder}
+        />
+        {#if query.trim()}
+          <button
+            type="button"
+            class="search-clear"
+            aria-label={t.clearSearchAria}
+            onclick={() => {
+              query = "";
+              void runSearch("");
+              inputEl?.focus();
+            }}
+          >
+            ×
+          </button>
+        {/if}
+      </div>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          class="primary-action"
+          disabled={pickingFiles}
+          onclick={() => void addFiles()}
+          title={t.addFilesTitle}
+        >
+          {pickingFiles ? t.addFilesOpening : t.addFiles}
+        </button>
+        <button
+          type="button"
+          class="folder-link"
+          disabled={pickingFolder}
+          onclick={() => void addFolder()}
+          title={t.watchFolderTitle}
+        >
+          {pickingFolder ? t.addFilesOpening : t.watchFolder}
+        </button>
+        <button
+          type="button"
+          class="folder-link"
+          onclick={() => void openBoardWindow()}
+          title={t.spatialBoardTitle}
+        >
+          {t.spatialBoard}
+        </button>
+      </div>
     </div>
 
-    <div class="segmented" role="group" aria-label="Filter by file type">
-      <button
-        type="button"
-        class="seg-btn"
-        aria-pressed={filterKind === "all"}
-        onclick={() => setFilter("all")}>All</button
-      >
-      <button
-        type="button"
-        class="seg-btn"
-        aria-pressed={filterKind === "image"}
-        onclick={() => setFilter("image")}>Images</button
-      >
-      <button
-        type="button"
-        class="seg-btn"
-        aria-pressed={filterKind === "pdf"}
-        onclick={() => setFilter("pdf")}>PDF</button
-      >
-      <button
-        type="button"
-        class="seg-btn"
-        aria-pressed={filterKind === "text"}
-        onclick={() => setFilter("text")}>Notes</button
-      >
-    </div>
+    <div class="toolbar-row">
+      <div class="toolbar-left">
+        <span class="toolbar-label">{t.filterLabel}</span>
+        <div class="segmented" role="group" aria-label={t.filterLabel}>
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={filterKind === "all"}
+            onclick={() => setFilter("all")}>{t.filterAll}</button
+          >
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={filterKind === "image"}
+            onclick={() => setFilter("image")}>{t.filterImages}</button
+          >
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={filterKind === "pdf"}
+            onclick={() => setFilter("pdf")}>{t.filterPdf}</button
+          >
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={filterKind === "text"}
+            onclick={() => setFilter("text")}>{t.filterNotes}</button
+          >
+        </div>
+      </div>
 
-    <button type="button" class="folder-link" onclick={openBoardWindow}>
-      Board
-    </button>
-    <button type="button" class="folder-link" onclick={() => void addFolder()}>
-      Add folder
-    </button>
+      <div class="toolbar-right">
+        <span class="library-count">
+          {totalUnits} {totalUnits === 1 ? t.itemSingular : t.itemPlural} {t.indexedSuffix}
+        </span>
+        {#if watchedRoots.length > 0}
+          <button
+            type="button"
+            class={["text-action", showFoldersPanel && "active-link"]}
+            aria-expanded={showFoldersPanel}
+            onclick={() => (showFoldersPanel = !showFoldersPanel)}
+          >
+            {t.sources} ({watchedRoots.length})
+          </button>
+        {/if}
+      </div>
+    </div>
   </header>
 
-  {#if pastedPreviewUrl}
+  {#if progress?.active}
+    <div class="indexing-banner" role="status" aria-live="polite">
+      <span>{t.indexingBanner(progress.queued, progress.current_file)}</span>
+      <span class="indexing-bar" aria-hidden="true"></span>
+    </div>
+  {/if}
+
+  {#if showFoldersPanel && watchedRoots.length > 0}
+    <section class="folders-drawer" aria-label={t.sources}>
+      <div class="folders-list">
+        {#each watchedRoots as root (root.id)}
+          <div class="folder-row">
+            <div class="folder-info">
+              <span class="folder-name">{basename(root.path)}</span>
+              <span class="folder-kind">{root.enabled ? t.watchedFolderBadge : t.addedFilesBadge}</span>
+              <span class="folder-path">{root.path}</span>
+            </div>
+            <div class="folder-row-right">
+              <span class="folder-count">
+                {root.asset_count} {root.asset_count === 1 ? t.fileSingular : t.filePlural}
+              </span>
+              <button
+                type="button"
+                class="text-action danger-action"
+                onclick={() => void removeFolder(root.id, root.path)}
+              >
+                {t.remove}
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if hasVisualQuery}
     <div class="visual-strip">
-      <img src={pastedPreviewUrl} alt="Pasted visual query" />
-      <span>Searching by pasted image similarity</span>
-      <button type="button" class="clear-link" onclick={clearVisualSearch}>Clear</button>
+      {#if pastedPreviewUrl}
+        <img src={pastedPreviewUrl} alt={pastedLabel} />
+      {/if}
+      <span>{pastedLabel}</span>
+      <div class="visual-strip-actions">
+        <button type="button" class="clear-link" onclick={() => void indexCurrentPastedImage()}>
+          {pastedSourcePath ? t.indexFile : t.saveAndIndex}
+        </button>
+        <button type="button" class="text-action" onclick={clearVisualSearch}>{t.clear}</button>
+      </div>
     </div>
   {/if}
 
@@ -642,12 +1128,37 @@
 
       {#if hits.length === 0}
         <div class="empty-state">
-          <h2>{totalUnits === 0 ? "No folders indexed yet" : "No matching files"}</h2>
-          <p>
-            {totalUnits === 0
-              ? "Add a local folder to index screenshots, diagrams, PDFs, and notes offline without moving your files."
-              : "Try a shorter term, switch the type filter, or paste an image from your clipboard."}
-          </p>
+          {#if totalUnits === 0}
+            <h2>{t.emptyLibraryTitle}</h2>
+            <p>{t.emptyLibraryBody}</p>
+            <div class="empty-actions">
+              <button
+                type="button"
+                class="primary-action"
+                disabled={pickingFiles}
+                onclick={() => void addFiles()}
+              >
+                {pickingFiles ? t.emptyAddFilesOpening : t.addFiles}
+              </button>
+              <button
+                type="button"
+                class="folder-link"
+                disabled={pickingFolder}
+                onclick={() => void addFolder()}
+              >
+                {pickingFolder ? t.emptyWatchFolderOpening : t.emptyWatchFolder}
+              </button>
+            </div>
+            <p class="empty-hint">
+              {t.emptyTipPrefix} <strong>{t.addFiles}</strong> {t.emptyTipMid} <em>{t.emptyTipSelectFolder}</em>{t.emptyTipSuffix}
+            </p>
+          {:else}
+            <h2>{t.noMatchesTitle}</h2>
+            <p>{t.noMatchesBody}</p>
+            <button type="button" class="folder-link" onclick={resetSearchAndFilter}>
+              {t.clearSearchAndFilter}
+            </button>
+          {/if}
         </div>
       {:else}
         <div class="plate-grid" bind:this={gridEl}>
@@ -699,11 +1210,11 @@
           <p class="preview-path">{detail.rel_path}</p>
           <p class="preview-meta">
             {#if detail.kind === "pdf" && detail.page_count}
-              Page {detail.unit_index + 1} of {detail.page_count}
+              {t.pageOf(detail.unit_index + 1, detail.page_count)}
             {:else if detail.width && detail.height}
               {detail.width} × {detail.height}
             {:else}
-              Text document
+              {t.textDocument}
             {/if}
           </p>
         </div>
@@ -714,34 +1225,40 @@
 
         <div class="preview-actions">
           <button type="button" class="primary-action" onclick={() => void openSelected()}>
-            {detail.kind === "pdf" ? `Open page ${detail.unit_index + 1}` : "Open"}
+            {detail.kind === "pdf" ? t.openPage(detail.unit_index + 1) : t.open}
           </button>
           <button type="button" class="text-action" onclick={() => void copySelected()}>
-            Copy text
+            {t.copyText}
           </button>
           <button type="button" class="text-action" onclick={() => void pinSelectedToBoard()}>
-            Pin to board
+            {t.pinToBoard}
           </button>
           <button type="button" class="text-action" onclick={() => void revealSelected()}>
-            Reveal in folder
+            {t.revealInFolder}
           </button>
         </div>
       {:else}
         <div class="empty-state">
-          <p>Select a result to inspect its text and open it directly.</p>
+          <p>{t.previewEmpty}</p>
         </div>
       {/if}
     </aside>
+
+    {#if isDraggingOver}
+      <div class="drop-overlay" aria-live="polite">
+        <div class="drop-overlay-box">
+          <strong>{t.dropSpotlightTitle}</strong>
+          <span>{t.dropSpotlightSub}</span>
+        </div>
+      </div>
+    {/if}
   </main>
 
   <footer class="status-footer">
     <div class="footer-left">
       <span>
-        {hits.length} {hits.length === 1 ? "result" : "results"} · {elapsedMs.toFixed(1)} ms{usedSemantic ? " · hybrid" : ""}
+        {hits.length} {hits.length === 1 ? t.resultSingular : t.resultPlural} · {elapsedMs.toFixed(1)} ms{usedSemantic ? ` · ${t.hybridTag}` : ""}
       </span>
-      {#if progress?.active}
-        <span>Indexing ({progress.queued} queued)</span>
-      {/if}
       {#if toast}
         <span class="footer-toast">{toast}</span>
       {/if}
@@ -749,9 +1266,13 @@
 
     <div class="footer-right">
       <span class="footer-hints">
-        {shortcutLabel} · Enter open · Ctrl+C copy · Esc close
+        {t.spotlightHints(shortcutLabel)}
       </span>
-      <button type="button" class="theme-toggle" onclick={cycleTheme} title="Switch theme">
+      <div class="lang-toggle" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
+        <button type="button" class="lang-btn" aria-pressed={lang === "en"} onclick={() => setLang("en")}>EN</button>
+        <button type="button" class="lang-btn" aria-pressed={lang === "es"} onclick={() => setLang("es")}>ES</button>
+      </div>
+      <button type="button" class="theme-toggle" onclick={cycleTheme} title={t.themeToggleTitle}>
         {themeLabel(theme)}
       </button>
     </div>

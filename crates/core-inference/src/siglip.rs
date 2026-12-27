@@ -151,12 +151,21 @@ impl SiglipTextEncoder {
     }
 
     pub fn encode(&mut self, query: &str) -> Result<[f32; EMBEDDING_DIM], InferenceError> {
-        let lower = query.to_lowercase();
+        let trimmed = query.trim().to_lowercase();
+        // SigLIP 2 text tower was trained with the canonical "this is a photo of {}." prompt
+        // template, which substantially improves short zero-shot visual queries in EN & ES.
+        let prompt = if trimmed.starts_with("this is a photo of ")
+            || trimmed.starts_with("a photo of ")
+        {
+            trimmed
+        } else {
+            format!("this is a photo of {trimmed}.")
+        };
         let mut opts = EncodeOptions::default();
         opts.add_special_tokens = false;
         let enc = self
             .tokenizer
-            .encode(lower, &opts)
+            .encode(prompt, &opts)
             .wait()
             .map_err(|e| InferenceError::Tokenizer(e.to_string()))?;
 

@@ -1,11 +1,13 @@
 use core_db::MemexDb;
-use core_indexer::{DEFAULT_MANIFEST_URL, OcrDevice, WorkerClient, WorkerConfig, resolve_vision_model_path};
+use core_indexer::{
+    DEFAULT_MANIFEST_URL, OcrDevice, WorkerClient, WorkerConfig, resolve_vision_model_path,
+};
 use notify_debouncer_full::{Debouncer, RecommendedCache};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
@@ -66,17 +68,23 @@ impl Default for QueryVecCache {
 pub struct AppState {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
+    pub clips_dir: PathBuf,
     pub models_dir: PathBuf,
     pub manifest_url: String,
     pub pdfium_dll: PathBuf,
     pub worker_exe: PathBuf,
-    pub using_pruned_text: bool,
+    pub using_pruned_text: AtomicBool,
     pub db: Mutex<MemexDb>,
     pub worker: Mutex<WorkerClient>,
+    pub query_worker: Mutex<WorkerClient>,
     pub query_cache: Mutex<QueryVecCache>,
     pub watchers: Mutex<HashMap<i64, Debouncer<notify::RecommendedWatcher, RecommendedCache>>>,
+    pub pending_board_pins: Mutex<HashMap<i64, Vec<i64>>>,
+    pub window_create_lock: Mutex<()>,
     pub shortcut: Mutex<String>,
     pub exiting: AtomicBool,
+    pub drain_running: AtomicBool,
+    pub drain_dirty: AtomicBool,
     pub download_active: AtomicBool,
     pub download_cancel: Arc<AtomicBool>,
     pub thumb_semaphore: Arc<Semaphore>,
@@ -169,6 +177,29 @@ pub fn save_settings(data_dir: &Path, settings: &AppSettings) -> Result<(), Stri
     fs::write(data_dir.join("settings.json"), json).map_err(|e| e.to_string())
 }
 
+fn build_worker_config(
+    worker_exe: &Path,
+    models_dir: &Path,
+    pdfium_dll: &Path,
+) -> (WorkerConfig, bool) {
+    let pruned_model = models_dir.join("text_model_pruned_int8.onnx");
+    let pruned_tok = models_dir.join("tokenizer_pruned.json");
+    let using_pruned_text = pruned_model.is_file() && pruned_tok.is_file();
+    let vision_model = resolve_vision_model_path(models_dir);
+
+    let cfg = WorkerConfig {
+        worker_exe: worker_exe.to_path_buf(),
+        models_dir: models_dir.to_path_buf(),
+        pdfium_dll: pdfium_dll.to_path_buf(),
+        idle_timeout_secs: 60,
+        ocr_device: OcrDevice::Cpu,
+        text_model: using_pruned_text.then_some(pruned_model),
+        tokenizer: using_pruned_text.then_some(pruned_tok),
+        vision_model,
+    };
+    (cfg, using_pruned_text)
+}
+
 impl AppState {
     pub fn initialize() -> Result<Self, String> {
         let dev_mode = is_dev_target_binary();
@@ -181,6 +212,7 @@ impl AppState {
             }
         });
         let cache_dir = data_dir.join("cache");
+        let clips_dir = data_dir.join("clips");
         let models_dir = env_path_pair("FOVEA_MODELS_DIR", "MEMEX_MODELS_DIR").unwrap_or_else(|| {
             let dev_models = local_dev_root().join("models");
             if dev_mode && dev_models.exists() {
@@ -199,39 +231,68 @@ impl AppState {
         let db = MemexDb::open(&data_dir).map_err(|e| e.to_string())?;
         let settings = load_settings(&data_dir);
 
-        let pruned_model = models_dir.join("text_model_pruned_int8.onnx");
-        let pruned_tok = models_dir.join("tokenizer_pruned.json");
-        let using_pruned_text = pruned_model.exists() && pruned_tok.exists();
-        let vision_model = resolve_vision_model_path(&models_dir);
-
-        let worker = WorkerClient::new(WorkerConfig {
-            worker_exe: worker_exe.clone(),
-            models_dir: models_dir.clone(),
-            pdfium_dll: pdfium_dll.clone(),
-            idle_timeout_secs: 60,
-            ocr_device: OcrDevice::Cpu,
-            text_model: using_pruned_text.then_some(pruned_model),
-            tokenizer: using_pruned_text.then_some(pruned_tok),
-            vision_model,
-        });
+        let (worker_cfg, using_pruned_text) =
+            build_worker_config(&worker_exe, &models_dir, &pdfium_dll);
+        let worker = WorkerClient::new(worker_cfg.clone());
+        let query_worker = WorkerClient::new(worker_cfg);
 
         Ok(Self {
             data_dir,
             cache_dir,
+            clips_dir,
             models_dir,
             manifest_url,
             pdfium_dll,
             worker_exe,
-            using_pruned_text,
+            using_pruned_text: AtomicBool::new(using_pruned_text),
             db: Mutex::new(db),
             worker: Mutex::new(worker),
+            query_worker: Mutex::new(query_worker),
             query_cache: Mutex::new(QueryVecCache::new()),
             watchers: Mutex::new(HashMap::new()),
+            pending_board_pins: Mutex::new(HashMap::new()),
+            window_create_lock: Mutex::new(()),
             shortcut: Mutex::new(settings.shortcut),
             exiting: AtomicBool::new(false),
+            drain_running: AtomicBool::new(false),
+            drain_dirty: AtomicBool::new(false),
             download_active: AtomicBool::new(false),
             download_cancel: Arc::new(AtomicBool::new(false)),
             thumb_semaphore: Arc::new(Semaphore::new(crate::thumb_protocol::MAX_CONCURRENT_THUMBS)),
         })
+    }
+
+    /// Re-evaluates downloaded model files in `models_dir` and updates `WorkerClient`
+    /// so first-run downloads work immediately without restarting Fovea.
+    /// Uses `try_lock()` so read-only startup checks (`get_model_status`) NEVER block
+    /// UI mounting while a background indexing job is using the worker.
+    pub fn refresh_model_config(&self) {
+        let (cfg, using_pruned_text) =
+            build_worker_config(&self.worker_exe, &self.models_dir, &self.pdfium_dll);
+        self.using_pruned_text
+            .store(using_pruned_text, Ordering::Relaxed);
+        if let Ok(mut w) = self.worker.try_lock() {
+            w.update_config(cfg.clone());
+        }
+        if let Ok(mut qw) = self.query_worker.try_lock() {
+            qw.update_config(cfg);
+        }
+    }
+
+    pub fn queue_board_pin(&self, asset_id: i64, board_id: i64) {
+        if let Ok(mut pins) = self.pending_board_pins.lock() {
+            let entry = pins.entry(asset_id).or_default();
+            if !entry.contains(&board_id) {
+                entry.push(board_id);
+            }
+        }
+    }
+
+    pub fn take_board_pins(&self, asset_id: i64) -> Vec<i64> {
+        self.pending_board_pins
+            .lock()
+            .ok()
+            .and_then(|mut pins| pins.remove(&asset_id))
+            .unwrap_or_default()
     }
 }
