@@ -253,7 +253,9 @@ impl WorkerState {
                         if page.needs_ocr {
                             if ocr_slot.is_none() {
                                 let engine = load_ocr_engine(models_dir, ocr_device, ocr_variant)
-                                    .map_err(|e| core_indexer::IndexerError::Worker(e.to_string()))?;
+                                    .map_err(|e| {
+                                    core_indexer::IndexerError::Worker(e.to_string())
+                                })?;
                                 *ocr_slot = Some(engine);
                             }
                             let rgb = img.to_rgb8();

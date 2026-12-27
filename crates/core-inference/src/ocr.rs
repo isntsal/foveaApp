@@ -194,7 +194,8 @@ pub(crate) fn prepare_static_tile_input(img: &RgbImage) -> (Cow<'_, RgbImage>, u
     for y in 0..eff_h as usize {
         let src_off = y * row_bytes;
         let dst_off = y * (pad_w as usize) * 3;
-        dst_raw[dst_off..dst_off + row_bytes].copy_from_slice(&src_raw[src_off..src_off + row_bytes]);
+        dst_raw[dst_off..dst_off + row_bytes]
+            .copy_from_slice(&src_raw[src_off..src_off + row_bytes]);
     }
     (Cow::Owned(padded), eff_w, eff_h)
 }

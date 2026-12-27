@@ -3175,6 +3175,7 @@ dependencies = [
  "core-inference",
  "image",
  "memex-types",
+ "pdfium-render",
  "serde",
  "serde_json",
  "tempfile",

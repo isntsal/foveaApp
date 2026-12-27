@@ -3,21 +3,25 @@ use clap::{Parser, Subcommand};
 use core_db::store::DEFAULT_SPACE_ID;
 use core_db::{AssetInput, CommitUnitInput, MemexDb, ReconcileOutcome};
 use core_indexer::{
-    OcrDevice, WorkerClient, WorkerConfig, drain_pending_jobs, read_file_identity_with_retry,
-    reconcile_directory_diff, sha256_file,
+    OcrDevice, WorkerClient, WorkerConfig, download_manifest_resumable, drain_pending_jobs,
+    for_each_pdf_page, read_file_identity_with_retry, reconcile_directory_diff, sha256_file,
 };
 use core_inference::{
-    OcrEngine, SiglipTextEncoder, SiglipVisionEncoder, compact_process_heaps, cosine_similarity,
-    dequantize_i8_unit, is_directml_available, preprocess_siglip_image, quantize_i8,
-    read_process_memory_mb,
+    OcrEngine, OcrPipelineProfile, OcrVariant, SiglipTextEncoder, SiglipVisionEncoder,
+    compact_process_heaps, cosine_similarity, dequantize_i8_unit, is_directml_available,
+    preprocess_siglip_image, quantize_i8, read_process_memory_mb, resolve_ocr_models,
 };
 use memex_types::{
     AssetKind, BenchmarkReport, CosineFidelityStats, EMBEDDING_DIM, Gate1Decision, Gate2Report,
-    LatencyStatsMs, MemorySnapshotMb, OcrMetrics, OcrProbeSummary, RetrievalMetrics, SearchFilter,
+    LatencyStatsMs, MemorySnapshotMb, ModelManifest, ModelManifestArtifact, OcrMetrics,
+    OcrProbeSummary, RetrievalMetrics, SearchFilter,
 };
-use serde::Deserialize;
+use pdfium_render::prelude::Pdfium;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
@@ -48,7 +52,7 @@ enum Commands {
         #[arg(long, default_value_t = 35)]
         ocr_limit: usize,
     },
-    /// Probe PP-OCRv5 Mobile on CPU AVX2 to compare against Gate 1 DirectML
+    /// Probe PP-OCRv5/v6 on CPU AVX2 and/or DirectML with CER/WER and Token Hit Rate
     OcrProbe {
         #[arg(long, default_value_os_t = default_dev_path("models"))]
         models_dir: PathBuf,
@@ -58,6 +62,36 @@ enum Commands {
         limit: usize,
         #[arg(long, default_value_t = 4)]
         threads: usize,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value = "auto")]
+        variant: String,
+        #[arg(long, default_value_t = false)]
+        legacy: bool,
+    },
+    /// Download official Apache-2.0 PP-OCRv6 models locally (never touches R2 or baseline models/)
+    DownloadOcrV6 {
+        #[arg(long, default_value_os_t = default_dev_path("models_v6"))]
+        out_dir: PathBuf,
+    },
+    /// Run empirical duel: PP-OCRv5 Legacy vs PP-OCRv5 Tiled vs PP-OCRv6 Tiny/Small/Medium
+    OcrDuel {
+        #[arg(long, default_value_os_t = default_dev_path("models"))]
+        v5_dir: PathBuf,
+        #[arg(long, default_value_os_t = default_dev_path("models_v6"))]
+        v6_dir: PathBuf,
+        #[arg(long, default_value_os_t = default_dev_path("golden_corpus"))]
+        corpus_dir: PathBuf,
+        #[arg(long, default_value_os_t = default_dev_path("bin/pdfium.dll"))]
+        pdfium_dll: PathBuf,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+        #[arg(long, default_value_os_t = default_dev_path("ocr_duel_report.json"))]
+        json_out: PathBuf,
     },
     /// Run Gate 2 stress benchmark (100k vectors, rebuild, rename/move, crash, PDF, idle RAM)
     Gate2Bench {
@@ -129,6 +163,7 @@ enum Commands {
 #[derive(Debug, Deserialize)]
 struct CorpusManifest {
     assets: Vec<CorpusAsset>,
+    #[serde(default)]
     queries: Vec<CorpusQuery>,
 }
 
@@ -136,7 +171,12 @@ struct CorpusManifest {
 struct CorpusAsset {
     filename: String,
     category: String,
+    #[serde(default)]
     expected_ocr_tokens: Vec<String>,
+    #[serde(default)]
+    expected_text: Option<String>,
+    #[serde(default)]
+    stratum: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -644,46 +684,331 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis().min(i64::MAX as u128) as i64)
 }
 
-fn run_ocr_probe(
-    models_dir: &Path,
-    corpus_dir: &Path,
-    limit: usize,
-    threads: usize,
-) -> Result<OcrProbeSummary> {
-    let manifest: CorpusManifest =
-        serde_json::from_str(&fs::read_to_string(corpus_dir.join("manifest.json"))?)?;
-    let det = models_dir.join("pp-ocrv5_mobile_det.onnx");
-    let rec = models_dir.join("latin_pp-ocrv5_mobile_rec.onnx");
-    let dict = models_dir.join("ppocrv5_latin_dict.txt");
+fn normalize_eval_text(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
-    let ocr = OcrEngine::load_cpu(&det, &rec, &dict, threads)?;
-    let candidates: Vec<&CorpusAsset> = manifest
-        .assets
+fn levenshtein_distance<T: Eq>(a: &[T], b: &[T]) -> usize {
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    if b.len() > a.len() {
+        return levenshtein_distance(b, a);
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn char_error_rate(reference: &str, hypothesis: &str) -> (usize, usize, f32) {
+    let ref_norm = normalize_eval_text(reference);
+    let hyp_norm = normalize_eval_text(hypothesis);
+    let ref_chars: Vec<char> = ref_norm.chars().collect();
+    let hyp_chars: Vec<char> = hyp_norm.chars().collect();
+    let dist = levenshtein_distance(&ref_chars, &hyp_chars);
+    let denom = ref_chars.len();
+    let rate = if denom == 0 {
+        0.0
+    } else {
+        dist as f32 / denom as f32
+    };
+    (dist, denom, rate)
+}
+
+fn word_error_rate(reference: &str, hypothesis: &str) -> (usize, usize, f32) {
+    let ref_words: Vec<&str> = reference.split_whitespace().collect();
+    let hyp_words: Vec<&str> = hypothesis.split_whitespace().collect();
+    let dist = levenshtein_distance(&ref_words, &hyp_words);
+    let denom = ref_words.len();
+    let rate = if denom == 0 {
+        0.0
+    } else {
+        dist as f32 / denom as f32
+    };
+    (dist, denom, rate)
+}
+
+#[derive(Debug, Default, Serialize)]
+struct StratumOcrStats {
+    asset_count: usize,
+    tokens_found: usize,
+    tokens_expected: usize,
+    token_hit_rate: f32,
+    char_edits: usize,
+    char_ref_total: usize,
+    cer: Option<f32>,
+    word_edits: usize,
+    word_ref_total: usize,
+    wer: Option<f32>,
+}
+
+#[derive(Debug, Serialize)]
+struct OcrDuelEntry {
+    label: String,
+    variant: String,
+    profile: String,
+    backend: String,
+    asset_count: usize,
+    latency_ms: LatencyStatsMs,
+    peak_private_mb: f64,
+    post_drop_private_mb: f64,
+    tokens_found: usize,
+    tokens_expected: usize,
+    token_hit_rate: f32,
+    cer: Option<f32>,
+    wer: Option<f32>,
+    by_stratum: BTreeMap<String, StratumOcrStats>,
+}
+
+fn parse_device_modes(raw: &str) -> Result<Vec<bool>> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cpu" => Ok(vec![false]),
+        "dml" | "directml" => Ok(vec![true]),
+        "both" => Ok(vec![false, true]),
+        other => anyhow::bail!("invalid --device '{other}' (expected cpu, dml, or both)"),
+    }
+}
+
+fn parse_variant_opt(raw: &str) -> Result<Option<OcrVariant>> {
+    if raw.trim().eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    OcrVariant::from_str_opt(raw)
+        .map(Some)
+        .ok_or_else(|| anyhow::anyhow!("invalid --variant '{raw}'"))
+}
+
+fn run_download_ocr_v6(out_dir: &Path) -> Result<()> {
+    const MS_BASE: &str =
+        "https://www.modelscope.cn/api/v1/models/greatv/oar-ocr/repo?Revision=master&FilePath=";
+    // Exact sizes and SHA-256 digests from oar-ocr-core 0.12.0 registry (Apache-2.0).
+    let entries: &[(&str, &str, u64, &str, &str)] = &[
+        (
+            "v6_tiny_det",
+            "pp-ocrv6_tiny_det.onnx",
+            1_780_590,
+            "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8",
+            "PP-OCRv6 Tiny detector",
+        ),
+        (
+            "v6_tiny_rec",
+            "pp-ocrv6_tiny_rec.onnx",
+            4_462_639,
+            "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6",
+            "PP-OCRv6 Tiny recognizer",
+        ),
+        (
+            "v6_tiny_dict",
+            "ppocrv6_tiny_dict.txt",
+            27_156,
+            "c5cbe34ef40c29c4df07ed012bf96569cb69a2d2a01a07027e9f13cb832bd9cd",
+            "PP-OCRv6 Tiny dictionary (6,904 entries)",
+        ),
+        (
+            "v6_small_det",
+            "pp-ocrv6_small_det.onnx",
+            9_880_512,
+            "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
+            "PP-OCRv6 Small detector",
+        ),
+        (
+            "v6_small_rec",
+            "pp-ocrv6_small_rec.onnx",
+            21_159_378,
+            "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
+            "PP-OCRv6 Small recognizer",
+        ),
+        (
+            "v6_medium_det",
+            "pp-ocrv6_medium_det.onnx",
+            62_032_837,
+            "eb13b44b25bb36f89528b68720af8a61d9cf381176107f465db1757b65d086e1",
+            "PP-OCRv6 Medium detector",
+        ),
+        (
+            "v6_medium_rec",
+            "pp-ocrv6_medium_rec.onnx",
+            76_554_979,
+            "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba",
+            "PP-OCRv6 Medium recognizer",
+        ),
+        (
+            "v6_dict",
+            "ppocrv6_dict.txt",
+            74_947,
+            "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d",
+            "PP-OCRv6 unified dictionary (18,708 entries, 50 langs)",
+        ),
+    ];
+
+    let artifacts = entries
         .iter()
-        .filter(|a| !a.expected_ocr_tokens.is_empty())
-        .take(limit)
+        .map(
+            |&(id, filename, size_bytes, sha256, role)| ModelManifestArtifact {
+                id: id.into(),
+                filename: filename.into(),
+                relative_url: format!("{MS_BASE}{filename}"),
+                size_bytes,
+                sha256: sha256.into(),
+                required: true,
+                role: role.into(),
+            },
+        )
         .collect();
 
-    if let Some(first) = candidates.first() {
-        let img = image::open(corpus_dir.join(&first.filename))?.to_rgb8();
-        let _ = ocr.recognize_image(&img)?;
+    let manifest = ModelManifest {
+        schema_version: 1,
+        release_id: "pp-ocrv6-eval-local".into(),
+        base_url: "https://www.modelscope.cn".into(),
+        artifacts,
+    };
+
+    let cancel = AtomicBool::new(false);
+    let mut last_file = String::new();
+    let status = download_manifest_resumable(&manifest, out_dir, &cancel, |p| {
+        if let Some(ref f) = p.current_file
+            && (f != &last_file || p.current_stage != "Downloading")
+        {
+            println!(
+                "[DL] {:<28} {:<18} {:.2}/{:.2} MiB",
+                f,
+                p.current_stage,
+                p.file_bytes_done as f64 / 1_048_576.0,
+                p.file_bytes_total as f64 / 1_048_576.0
+            );
+            last_file = f.clone();
+        }
+    })?;
+    println!(
+        "[PP-OCRv6] ready={} dir={} total={:.2} MiB",
+        status.ready,
+        out_dir.display(),
+        status.total_bytes as f64 / 1_048_576.0
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_single_ocr_config(
+    label: &str,
+    models_dir: &Path,
+    variant: OcrVariant,
+    profile: OcrPipelineProfile,
+    use_directml: bool,
+    threads: usize,
+    corpus_dir: &Path,
+    candidates: &[&CorpusAsset],
+    pdfium: Option<&Pdfium>,
+) -> Result<OcrDuelEntry> {
+    let files = resolve_ocr_models(models_dir, Some(variant)).with_context(|| {
+        format!(
+            "missing OCR files for {:?} in {}",
+            variant,
+            models_dir.display()
+        )
+    })?;
+    let ocr = OcrEngine::load_with_profile(
+        &files.det_path,
+        &files.rec_path,
+        &files.dict_path,
+        use_directml,
+        threads,
+        profile,
+    )?;
+
+    if let Some(first_img) = candidates
+        .iter()
+        .find(|a| !a.filename.to_ascii_lowercase().ends_with(".pdf"))
+    {
+        let warm = image::open(corpus_dir.join(&first_img.filename))?.to_rgb8();
+        let _ = ocr.recognize_image(&warm)?;
     }
 
     let mut lats = Vec::with_capacity(candidates.len());
     let mut peak_private_mb = read_process_memory_mb().private_mb;
     let mut found = 0usize;
     let mut expected = 0usize;
-    for a in &candidates {
-        let img = image::open(corpus_dir.join(&a.filename))?.to_rgb8();
+    let mut total_char_edits = 0usize;
+    let mut total_char_ref = 0usize;
+    let mut total_word_edits = 0usize;
+    let mut total_word_ref = 0usize;
+    let mut by_stratum: BTreeMap<String, StratumOcrStats> = BTreeMap::new();
+
+    for a in candidates {
+        let full = corpus_dir.join(&a.filename);
+        let is_pdf = a.filename.to_ascii_lowercase().ends_with(".pdf");
         let t0 = Instant::now();
-        let text = ocr.recognize_image(&img)?;
-        lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let text = if is_pdf {
+            if profile == OcrPipelineProfile::Legacy960 {
+                // Reflects v1.0.1/v1.0.2 behavior where scanned PDFs received 0% OCR.
+                String::new()
+            } else {
+                let pdf = pdfium.context("PDF asset present but Pdfium DLL unavailable")?;
+                let mut page_texts = Vec::new();
+                for_each_pdf_page(pdf, &full, |page| {
+                    if page.needs_ocr
+                        && let Some(img) = page.rendered
+                    {
+                        let rgb = img.to_rgb8();
+                        let t = ocr
+                            .recognize_image(&rgb)
+                            .map_err(|e| core_indexer::IndexerError::Worker(e.to_string()))?;
+                        if !t.trim().is_empty() {
+                            page_texts.push(t);
+                        }
+                    } else if !page.text.trim().is_empty() {
+                        page_texts.push(page.text);
+                    }
+                    Ok(())
+                })?;
+                page_texts.join("\n")
+            }
+        } else {
+            let img = image::open(&full)?.to_rgb8();
+            ocr.recognize_image(&img)?
+        };
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if !(is_pdf && profile == OcrPipelineProfile::Legacy960) {
+            lats.push(elapsed_ms);
+        }
+
         let hay = text.to_lowercase();
+        let stratum_key = a.stratum.clone().unwrap_or_else(|| a.category.clone());
+        let st = by_stratum.entry(stratum_key).or_default();
+        st.asset_count += 1;
+
         for tok in &a.expected_ocr_tokens {
             expected += 1;
+            st.tokens_expected += 1;
             if hay.contains(&tok.to_lowercase()) {
                 found += 1;
+                st.tokens_found += 1;
             }
+        }
+        if let Some(ref ref_text) = a.expected_text
+            && !ref_text.trim().is_empty()
+        {
+            let (ce, cr, _) = char_error_rate(ref_text, &text);
+            let (we, wr, _) = word_error_rate(ref_text, &text);
+            total_char_edits += ce;
+            total_char_ref += cr;
+            total_word_edits += we;
+            total_word_ref += wr;
+            st.char_edits += ce;
+            st.char_ref_total += cr;
+            st.word_edits += we;
+            st.word_ref_total += wr;
         }
         peak_private_mb = peak_private_mb.max(read_process_memory_mb().private_mb);
     }
@@ -693,9 +1018,31 @@ fn run_ocr_probe(
     std::thread::sleep(Duration::from_secs(2));
     let post_drop_private_mb = read_process_memory_mb().private_mb;
 
-    let summary = OcrProbeSummary {
-        backend: format!("cpu_avx2_{threads}t"),
-        image_count: candidates.len(),
+    for st in by_stratum.values_mut() {
+        st.token_hit_rate = if st.tokens_expected == 0 {
+            0.0
+        } else {
+            st.tokens_found as f32 / st.tokens_expected as f32
+        };
+        st.cer = (st.char_ref_total > 0).then_some(st.char_edits as f32 / st.char_ref_total as f32);
+        st.wer = (st.word_ref_total > 0).then_some(st.word_edits as f32 / st.word_ref_total as f32);
+    }
+
+    let backend = if use_directml {
+        "directml".to_string()
+    } else {
+        format!("cpu_avx2_{threads}t")
+    };
+    let profile_s = match profile {
+        OcrPipelineProfile::HighResTiled => "high_res_tiled",
+        OcrPipelineProfile::Legacy960 => "legacy_960",
+    };
+    let entry = OcrDuelEntry {
+        label: label.to_string(),
+        variant: variant.as_str().to_string(),
+        profile: profile_s.to_string(),
+        backend,
+        asset_count: candidates.len(),
         latency_ms: latency_stats(&lats),
         peak_private_mb,
         post_drop_private_mb,
@@ -706,20 +1053,187 @@ fn run_ocr_probe(
         } else {
             found as f32 / expected as f32
         },
+        cer: (total_char_ref > 0).then_some(total_char_edits as f32 / total_char_ref as f32),
+        wer: (total_word_ref > 0).then_some(total_word_edits as f32 / total_word_ref as f32),
+        by_stratum,
     };
+
+    let cer_s = entry
+        .cer
+        .map_or_else(|| "n/a".into(), |v| format!("{:.2}%", v * 100.0));
+    let wer_s = entry
+        .wer
+        .map_or_else(|| "n/a".into(), |v| format!("{:.2}%", v * 100.0));
     println!(
-        "[OCR-PROBE CPU] {} imgs mean={:.2} ms p50={:.2} ms p95={:.2} ms | peak={:.2} MB | post_drop={:.2} MB | hit={}/{} ({:.1}%)",
-        summary.image_count,
-        summary.latency_ms.mean_ms,
-        summary.latency_ms.p50_ms,
-        summary.latency_ms.p95_ms,
-        summary.peak_private_mb,
-        summary.post_drop_private_mb,
-        summary.tokens_found,
-        summary.tokens_expected,
-        summary.token_hit_rate * 100.0
+        "[OCR-DUEL {:<26}] hit={}/{} ({:.2}%) | CER={} WER={} | p50={:.1}ms p95={:.1}ms mean={:.1}ms | peak={:.1}MB drop={:.1}MB",
+        entry.label,
+        entry.tokens_found,
+        entry.tokens_expected,
+        entry.token_hit_rate * 100.0,
+        cer_s,
+        wer_s,
+        entry.latency_ms.p50_ms,
+        entry.latency_ms.p95_ms,
+        entry.latency_ms.mean_ms,
+        entry.peak_private_mb,
+        entry.post_drop_private_mb
     );
-    Ok(summary)
+    Ok(entry)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_ocr_duel(
+    v5_dir: &Path,
+    v6_dir: &Path,
+    corpus_dir: &Path,
+    pdfium_dll: &Path,
+    device: &str,
+    threads: usize,
+    limit: usize,
+    json_out: &Path,
+) -> Result<()> {
+    let manifest: CorpusManifest =
+        serde_json::from_str(&fs::read_to_string(corpus_dir.join("manifest.json"))?)?;
+    let mut candidates: Vec<&CorpusAsset> = manifest
+        .assets
+        .iter()
+        .filter(|a| !a.expected_ocr_tokens.is_empty() || a.expected_text.is_some())
+        .collect();
+    if limit > 0 && candidates.len() > limit {
+        candidates.truncate(limit);
+    }
+
+    let needs_pdfium = candidates
+        .iter()
+        .any(|a| a.filename.to_ascii_lowercase().ends_with(".pdf"));
+    let pdfium = if needs_pdfium && pdfium_dll.is_file() {
+        let bindings = Pdfium::bind_to_library(pdfium_dll)?;
+        Some(Pdfium::new(bindings))
+    } else {
+        None
+    };
+
+    let modes = parse_device_modes(device)?;
+    let mut results = Vec::new();
+    for &use_dml in &modes {
+        let tag = if use_dml { "dml" } else { "cpu" };
+        if resolve_ocr_models(v5_dir, Some(OcrVariant::V5Mobile)).is_some() {
+            results.push(eval_single_ocr_config(
+                &format!("v5_mobile_legacy_{tag}"),
+                v5_dir,
+                OcrVariant::V5Mobile,
+                OcrPipelineProfile::Legacy960,
+                use_dml,
+                threads,
+                corpus_dir,
+                &candidates,
+                pdfium.as_ref(),
+            )?);
+            results.push(eval_single_ocr_config(
+                &format!("v5_mobile_tiled_{tag}"),
+                v5_dir,
+                OcrVariant::V5Mobile,
+                OcrPipelineProfile::HighResTiled,
+                use_dml,
+                threads,
+                corpus_dir,
+                &candidates,
+                pdfium.as_ref(),
+            )?);
+        }
+        for variant in [
+            OcrVariant::V6Tiny,
+            OcrVariant::V6Small,
+            OcrVariant::V6Medium,
+        ] {
+            if resolve_ocr_models(v6_dir, Some(variant)).is_some() {
+                results.push(eval_single_ocr_config(
+                    &format!("{}_tiled_{tag}", variant.as_str().replace('-', "_")),
+                    v6_dir,
+                    variant,
+                    OcrPipelineProfile::HighResTiled,
+                    use_dml,
+                    threads,
+                    corpus_dir,
+                    &candidates,
+                    pdfium.as_ref(),
+                )?);
+            }
+        }
+    }
+
+    if let Some(parent) = json_out.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let payload = serde_json::json!({
+        "corpus_dir": corpus_dir.to_string_lossy(),
+        "asset_count": candidates.len(),
+        "results": results,
+    });
+    fs::write(json_out, serde_json::to_string_pretty(&payload)?)?;
+    println!("[SAVED] {}", json_out.display());
+    Ok(())
+}
+
+fn run_ocr_probe(
+    models_dir: &Path,
+    corpus_dir: &Path,
+    limit: usize,
+    threads: usize,
+    device: &str,
+    variant_arg: &str,
+    legacy: bool,
+) -> Result<OcrProbeSummary> {
+    let manifest: CorpusManifest =
+        serde_json::from_str(&fs::read_to_string(corpus_dir.join("manifest.json"))?)?;
+    let preferred = parse_variant_opt(variant_arg)?;
+    let files = resolve_ocr_models(models_dir, preferred)
+        .with_context(|| format!("no OCR models found in {}", models_dir.display()))?;
+    let profile = if legacy {
+        OcrPipelineProfile::Legacy960
+    } else {
+        OcrPipelineProfile::HighResTiled
+    };
+    let candidates: Vec<&CorpusAsset> = manifest
+        .assets
+        .iter()
+        .filter(|a| {
+            (!a.expected_ocr_tokens.is_empty() || a.expected_text.is_some())
+                && !a.filename.to_ascii_lowercase().ends_with(".pdf")
+        })
+        .take(limit)
+        .collect();
+
+    let mut last_summary = None;
+    for use_dml in parse_device_modes(device)? {
+        let entry = eval_single_ocr_config(
+            &format!(
+                "{}_{}_{}",
+                files.variant.as_str(),
+                if legacy { "legacy" } else { "tiled" },
+                if use_dml { "dml" } else { "cpu" }
+            ),
+            models_dir,
+            files.variant,
+            profile,
+            use_dml,
+            threads,
+            corpus_dir,
+            &candidates,
+            None,
+        )?;
+        last_summary = Some(OcrProbeSummary {
+            backend: entry.backend,
+            image_count: entry.asset_count,
+            latency_ms: entry.latency_ms,
+            peak_private_mb: entry.peak_private_mb,
+            post_drop_private_mb: entry.post_drop_private_mb,
+            tokens_found: entry.tokens_found,
+            tokens_expected: entry.tokens_expected,
+            token_hit_rate: entry.token_hit_rate,
+        });
+    }
+    last_summary.context("no OCR probe executed")
 }
 
 fn synthetic_clustered_i8(seed: usize, anchors: &[[f32; EMBEDDING_DIM]]) -> [i8; EMBEDDING_DIM] {
@@ -1032,6 +1546,11 @@ fn run_gate2_bench(
     let pdf_src = corpus_dir.join("pdfs").join("architecture_diagrams.pdf");
     let pdf_dst = watch_dir.join("architecture_diagrams.pdf");
     fs::copy(&pdf_src, &pdf_dst)?;
+    let scanned_src = corpus_dir.join("pdfs").join("scanned_diagram_lowtext.pdf");
+    let has_scanned_pdf = scanned_src.is_file();
+    if has_scanned_pdf {
+        fs::copy(&scanned_src, watch_dir.join("scanned_diagram_lowtext.pdf"))?;
+    }
     fs::write(
         watch_dir.join("notes.md"),
         "Memex notas técnicas búsqueda híbrida en Windows",
@@ -1053,12 +1572,28 @@ fn run_gate2_bench(
     let _ = reconcile_directory_diff(&e2e_db, e2e_root, &watch_dir, now_ms())?;
     let drain = drain_pending_jobs(&e2e_db, &cache_dir, &mut worker, now_ms())?;
     println!("[GATE2] E2E initial drain: {drain:?}");
+    let expected_pdfs = if has_scanned_pdf { 2 } else { 1 };
     anyhow::ensure!(
         drain.failed == 0
             && drain.images_indexed == 1
-            && drain.pdfs_indexed == 1
+            && drain.pdfs_indexed == expected_pdfs
             && drain.text_indexed == 1
     );
+
+    if has_scanned_pdf {
+        let sc_asset = e2e_db
+            .get_asset_by_rel_path(e2e_root, "scanned_diagram_lowtext.pdf")?
+            .context("missing scanned_diagram_lowtext.pdf")?;
+        let sc_units = e2e_db.unit_ids_for_asset(sc_asset.id)?;
+        let mut sc_chars = 0usize;
+        for uid in sc_units {
+            if let Some(detail) = e2e_db.get_unit_detail(uid)? {
+                sc_chars += detail.extracted_text.trim().chars().count();
+            }
+        }
+        println!("[GATE2] scanned PDF OCR chars extracted via worker: {sc_chars}");
+        anyhow::ensure!(sc_chars > 0, "scanned PDF OCR produced empty text");
+    }
 
     let orig_asset = e2e_db
         .get_asset_by_rel_path(e2e_root, "sample_code.png")?
@@ -1554,10 +2089,41 @@ fn main() -> Result<()> {
             corpus_dir,
             limit,
             threads,
+            device,
+            variant,
+            legacy,
         } => {
-            let _ = run_ocr_probe(&models_dir, &corpus_dir, limit, threads)?;
+            let _ = run_ocr_probe(
+                &models_dir,
+                &corpus_dir,
+                limit,
+                threads,
+                &device,
+                &variant,
+                legacy,
+            )?;
             Ok(())
         }
+        Commands::DownloadOcrV6 { out_dir } => run_download_ocr_v6(&out_dir),
+        Commands::OcrDuel {
+            v5_dir,
+            v6_dir,
+            corpus_dir,
+            pdfium_dll,
+            device,
+            threads,
+            limit,
+            json_out,
+        } => run_ocr_duel(
+            &v5_dir,
+            &v6_dir,
+            &corpus_dir,
+            &pdfium_dll,
+            &device,
+            threads,
+            limit,
+            &json_out,
+        ),
         Commands::Gate2Bench {
             models_dir,
             corpus_dir,
@@ -1602,5 +2168,24 @@ fn main() -> Result<()> {
             pdfium_dll,
             worker_exe,
         } => run_seed_app(&data_dir, &models_dir, &corpus_dir, &pdfium_dll, worker_exe),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cer_and_wer_levenshtein_metrics_are_exact() {
+        let (ce0, cr0, cer0) = char_error_rate("hola  mundo\n", "hola mundo");
+        assert_eq!((ce0, cr0), (0, 10));
+        assert!((cer0 - 0.0).abs() < 1e-6);
+
+        let (ce1, cr1, _) = char_error_rate("abcde", "abXde");
+        assert_eq!((ce1, cr1), (1, 5));
+
+        let (we, wr, wer) = word_error_rate("uno dos tres cuatro", "uno dos cinco cuatro");
+        assert_eq!((we, wr), (1, 4));
+        assert!((wer - 0.25).abs() < 1e-6);
     }
 }
