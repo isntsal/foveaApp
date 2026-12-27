@@ -1,6 +1,6 @@
 # Galería Visual — Fase 3: Estética Mid-Century Editorial (`v1.2.0` candidato)
 
-> **Rama:** `feat/ui-midcentury-editorial` · **Tipografía local offline:** `Newsreader` 600 Latin (`23,848 bytes`, `SIL OFL 1.1`, `0` peticiones externas) · **Fidelidad RGB:** `filter: none` verificado en el 100% de las imágenes.
+> **Rama:** `feat/ui-midcentury-editorial` · **Tipografía local offline:** `Newsreader` 600 Latin (`23,848 bytes`, `SIL OFL 1.1`, `0` peticiones externas) en marca, títulos, estados vacíos y valores del colofón (`.colophon-val` / `.overlay-cell-val`); `Segoe UI Variable Text` en rutas, extractos OCR y controles; `Cascadia Mono` reservada para atajos e insignias técnicas · **Fidelidad RGB:** `filter: none` verificado en el 100% de las imágenes.
 
 ---
 
@@ -71,4 +71,4 @@ Retícula de puntos adaptativa (`4 KB` VRAM), tarjetas *passe-partout* y telemet
 - **Peticiones de red externas:** `0` (`[]`).
 - **Errores de consola/runtime:** `0` (`[]`).
 - **Fuente local:** `newsreader-latin-600.woff2` (`23,848 bytes < 32 KB`, cargada como `"Fovea Serif"`).
-- **Estrés WebGL2 (`1,000` tarjetas, sweep de 60 frames a `zoom=0.55`):** `52.9–57.7 FPS`, `p50=16.4–16.6 ms`, VRAM pico `23.44 MiB / 128 MiB`, retícula `4,096 B` (`4 KB`).
+- **Estrés WebGL2 (`1,000` tarjetas, sweep de 60 frames a `zoom=0.55`):** `59.98 FPS`, `p50=16.7 ms`, `p95=17.9 ms`, VRAM pico `23.44 MiB / 128 MiB`, retícula `4,096 B` (`4 KB`).
