@@ -14,7 +14,10 @@ pub use ntfs::{
     FileIdentity, classify_kind, open_shared_readonly, open_shared_readonly_with_retry,
     read_file_identity_with_retry,
 };
-pub use pdf::{ExtractedPdfPage, for_each_pdf_page};
+pub use pdf::{
+    ExtractedPdfPage, PDF_MAX_RENDER_HEIGHT, PDF_SCANNED_OCR_TEXT_THRESHOLD,
+    PDF_SCANNED_RENDER_WIDTH, PDF_VISUAL_RENDER_WIDTH, for_each_pdf_page,
+};
 pub use pipeline::{
     BOUNDED_BATCH_CAPACITY, DrainStats, ProcessedJob, commit_processed_job, drain_pending_jobs,
     execute_job,
