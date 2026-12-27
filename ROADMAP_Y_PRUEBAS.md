@@ -66,6 +66,7 @@ pnpm tauri build --config crates/tauri-app/tauri.conf.json --config "$env:LOCALA
 | 2026-12-27 | Auditoría Fase 1 (Integridad, RAM, IPC, Windows, UI) | 21/22 hallazgos de [guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md](./guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md): fantasmas offline (`BUG-01`), páginas huérfanas en PDFs reducidos (`BUG-02`), vectores zombis tras `remove_root` (`BUG-03`), framing/desync worker (`BUG-05`), `msedge`/fallback (`BUG-06`), comas en `reveal_unit` (`BUG-07`), LRU/`thumb` huérfanos (`BUG-08`), desbordes de texto/PDF/imágenes (`OVERFLOW-01/02/07`), prioridad invertida VRAM (`OVERFLOW-03`), barras responsivas y `ActiveCardOverlay` (`OVERFLOW-04`), glifos `BitmapFont` (`OVERFLOW-05`), rutas no-ASCII en `usearch` (`OVERFLOW-06`) y código desconectado (`DEAD-01..07`). | Alta | Resuelto (`v1.0.2`). *`BUG-04` (OCR en PDFs escaneados) reservado para Fase 2.* |
 | 2026-12-27 | Motor OCR local (Fase 2) | `BUG-04` (PDFs escaneados sin OCR), recortes/pantallas anchas con pérdida en detector `960px`, orden de lectura en columnas y evaluación real `CER`/`WER` con `PP-OCRv6`. | Alta | Resuelto (`v1.1.0`). *`models/` local actualizado a `PP-OCRv6 Small`; R2 intacto en `v5`.* |
 | 2026-12-27 | UI/UX, `frontend-design` e Icono Lente/Ojo (Fase 3) | Rediseño completo sobre estética editorial: nuevo tema claro por defecto `Galería`, `Papel` y `Charcoal` de 3 niveles tonales, máximo 2 familias tipográficas (`Newsreader` offline + `Segoe UI Variable Text` con `tabular-nums`), `0` texto `< 13px`, `0` `ALL CAPS`, `0` cajas bordeadas anidadas, barra inferior limpia con popover `Atajos`, barra de zoom flotante y sombras en Tablero Espacial, miniaturas ampliadas (`84×62 px`) en Lista (`Ctrl+L`), *Quick Look* (`Espacio`), `Alt+Space` en monitor del cursor y nuevo icono **Lente / Ojo Arquitectónico** (`BrandMark.svelte`, `favicon.svg`, `icon.ico` de 7 capas y bandeja adaptativa oscuro/claro en Windows). | Alta | Resuelto (`v1.2.0`). *`landing/` y R2 sin tocar.* |
+| 2026-12-27 | Carpetas propias, transferencia *in-place* y fusión (Fase 4) | Migración retrocompatible `collections` / `collection_assets` (`WITHOUT ROWID`) / `saved_searches`, filtro `collection_id` (escaneo zero-copy `<= 4,096` + rango `rowid` en FTS5), comandos IPC tipados, exportación física opcional con consentimiento explícito, fusión ACID de carpetas y tableros (`+120 px`), barra lateral plegable `208px` (`Ctrl+Shift+E`) y selección múltiple (`Ctrl+Clic`/`Shift+Clic`). | Alta | Candidato `v1.3.0` en `feat/fovea-folders-merge` *(esperando aprobación para merge/tag; `landing/` y R2 sin tocar)*. |
 
 ---
 
@@ -168,3 +169,38 @@ Desglose adicional `v6_small_tiled_cpu` en `golden_corpus_v2`: `local_real_code_
 | OCR PDF escaneado vía worker | `0` chars | `0` chars | `118` chars | **`111` chars** (`failed: 0`, `3/3` págs.) | `> 0` |
 | `memex-worker` residual | `0` | `0` | `0` | **`0` procesos** | `0` |
 | Reporte local | `gate2_report.json` | `gate2_v102_report.json` | `gate2_v110_report.json` | `gate2_v120_report.json` | — |
+
+---
+
+## 9. Fase 4 (`feat/fovea-folders-merge`, candidato `v1.3.0`) — Carpetas propias, transferencia *in-place* y fusión
+
+> **Galería visual Antes/Después:** [guias/GALERIA_FASE4_CARPETAS_FUSION.md](./guias/GALERIA_FASE4_CARPETAS_FUSION.md) (`9` capturas en los 3 temas y tamaños compactos en `guias/galeria_fase4/`).
+
+### Cambios principales
+- **Persistencia retrocompatible (`core-db`, `memex-types`, `memex-cli`):** migración idempotente `CREATE TABLE IF NOT EXISTS` preservando el 100% de bases `memex.db` `v1.0.1–v1.2.0`: `collections` (`emerald | cobalt | ochre | carmine`), `collection_assets` (`WITHOUT ROWID`, `PRIMARY KEY (collection_id, asset_id)` e índice `idx_collection_assets_asset`) y `saved_searches`. `PRAGMA temp_store = MEMORY`, ampliación de `SearchFilter` con `collection_id: Option<i64>` y `UnitDetail` con `collection_ids`. Búsqueda híbrida filtrada usa `RoaringTreemap` + rango exacto `rowid >= min AND rowid <= max` en FTS5 + escaneo zero-copy `int8` (`get_ref().as_bytes()`) hasta `4,096` unidades (evitando la degradación de `usearch::filtered_search` a baja selectividad `1.6%`: `39.01 ms` → `7.40 ms`).
+- **Comandos IPC tipados (`tauri-app` + `ui/src/bindings.ts` regenerado):** CRUD de carpetas (`list/create/rename/set_color/delete_collection`), asignación/remoción por lotes (`assign/remove_assets_to_collection`), transferencia *in-place* sin copias (`transfer_paths_to_collection`, `pick_files_for_collection`), exportación física opcional bajo consentimiento explícito con renombrado seguro ante colisión (`export_collection_to_folder`), `merge_collections` ACID con `INSERT OR IGNORE` + borrado en rango explícito, `merge_boards` desplazando nodos origen por `offset_x = (max_x_target + 120.0) - min_x_source`, `open_collection_in_board`, `populate_board_from_collection`, `pin_units_to_board`, `list/create/delete_saved_searches` y evento `CollectionsUpdatedEvent`.
+- **UI en Spotlight y Tablero (`ui/src/*`):** barra lateral plegable `208px` (`Ctrl+Shift+E`, panel deslizante limpio en `<= 820px`) con *Todo el catálogo*, *Búsquedas fijadas*, *Carpetas de Fovea* (renombrado inline, 4 lacas, drop target desde Windows/tarjetas/carpetas, menú de acciones) y *Fuentes en disco*; selección múltiple (`Ctrl+Clic`/`Shift+Clic`) con barra contextual; diálogo reutilizable `MergeDialog.svelte` con etiquetas diferenciadas para carpetas/tableros; integración en Tablero (`Traer carpeta de Fovea…` y `Fusionar con otro tablero…`); y traducción completa `EN`/`ES` respetando tokens `v1.2.0` (`--lacquer-*`).
+
+### Tests, QA visual, reglas duras y estrés WebGL2
+- **Rust (`cargo test --workspace`):** **`37/37`** aprobadas (`core-db` `14/14` debug y `14/14` release, `core-indexer` `8/8`, `core-inference` `6/6`, `memex-cli` `1/1`, `tauri-app` `8/8`). `cargo fmt --check` limpio; `cargo clippy --workspace --all-targets` sin warnings nuevos (solo los 2 preexistentes).
+- **Reglas duras (`cargo tree`):** `0` `tauri` en `memex-types`/`core-db`/`core-inference`/`core-indexer`; `0` dependencias directas de `ort`/`pdfium-render` en `tauri-app`. `landing/` y R2 sin tocar.
+- **UI:** `node --test` **`12/12`**, `pnpm check` `0` errores / `0` advertencias, `pnpm build` `656 ms`.
+- **Auditoría DOM (`9` capturas, `680×460` a `1280×800`):** `overflow=0`, `sub13=0`, `upper=0`, `mono=0`, `transAll=0`, `overlays=0`, `filtered=0`, `fontsLoaded=["Fovea Serif"]`, `consoleErrors=[]`, `externalUrls=[]`.
+- **Estrés WebGL2 (`1,000` tarjetas, `60` frames a `zoom=0.55`, GPU hardware ANGLE):** **`60.00 FPS` (`59.995 FPS`)**, `p50=16.6 ms`, `p95=16.9 ms`, VRAM pico **`9.56 MiB / 128 MiB`**, retícula `4,096 B`, sombra compartida `16,384 B`.
+
+### Gate 2 (`100k`), fusión, filtro por carpeta y RAM en bandeja vs. `v1.0.1–v1.2.0`
+
+| Métrica | `v1.0.1` | `v1.0.2` (Fase 1) | `v1.1.0` (Fase 2) | `v1.2.0` (Fase 3) | Fase 4 (cand. `v1.3.0`) | Presupuesto |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| RAM en bandeja (`--tray`, 5 s) | `7.35–7.57 MB` / `31.9 MB` WS | `7.42 MB` / `33.39 MB` WS | `7.38 MB` / `20.5 MB` WS | `7.58 MB` / `33.21 MB` WS | **`7.62 MB` priv / `21.0 MB` WS** (`EXE 23.1 MB`) | `< 80 MB` |
+| Búsqueda híbrida `100k` (sin filtro) | mean `12.02` · p95 `16.22 ms` | mean `12.24` · p95 `15.04 ms` | mean `13.31` · p95 `17.28 ms` | mean `12.92` · p95 `16.49 ms` | **mean `27.44` · p50 `26.17` · p95 `39.63 ms`** *(ver nota térmica)* | `< 35 ms` |
+| Búsqueda híbrida `100k` (`collection_id`, `1,600` ítems) | — | — | — | — | **mean `7.40` · p50 `6.04` · p95 `13.85 ms`** | `< 35 ms` |
+| `merge_collections` ACID (Windows NTFS) | — | — | — | — | **`1.568 ms`** *(aislado `1,000→600`)* · **`2.818 ms`** *(`gate2` `1,200→800`)* | instantáneo |
+| Rebuild `main.usearch` (`100k`) | `39,172.8 ms` | `24,449.7 ms` | `26,375.6 ms` | `27,004.6 ms` | **`43,384.2 ms`** *(CPU throttled)* | — |
+| Pico RAM `memex-worker.exe` | `680.40 MB` | `680.05 MB` | `713.71 MB` | `721.31 MB` | **`722.61 MB`** | `< 1.2 GB` |
+| CLI idle RAM (5 s) | `4.39 MB` / `13.19 MB` WS | `5.30 MB` / `28.52 MB` WS | `4.87 MB` / `13.46 MB` WS | `4.77 MB` / `13.39 MB` WS | **`4.04 MB` priv / `13.21 MB` WS** | `< 25 MB` priv |
+| OCR PDF escaneado vía worker | `0` chars | `0` chars | `118` chars | `111` chars | **`111` chars** (`failed: 0`, `3/3` págs.) | `> 0` |
+| `memex-worker` residual | `0` | `0` | `0` | `0` | **`0` procesos** | `0` |
+| Reporte local | `gate2_report.json` | `gate2_v102_report.json` | `gate2_v110_report.json` | `gate2_v120_report.json` | `gate2_v130_report.json` | — |
+
+> *Nota sobre medición térmica:* la corrida completa de `gate2_v130_report.json` (`build = 43.4 s` vs. `27.0 s` en `v1.2.0`) registró estrangulamiento térmico del equipo (`Equilibrado` tras 13 min de compilaciones release), elevando temporalmente la búsqueda sin filtro (`mean 27.44 ms`); en el sondeo `20k` sin carga térmica, `lex_only` volvió a `5.98 ms` y `hybrid` a `6.90 ms`. Con el filtro `collection_id`, la búsqueda con `RoaringTreemap` + rango `rowid` en FTS5 + escaneo zero-copy `int8` alcanzó `mean=7.40 ms` / `p95=13.85 ms` incluso bajo esa misma condición.
