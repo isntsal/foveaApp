@@ -2,7 +2,9 @@
   import { onDestroy, onMount } from "svelte";
   import { commands, events } from "../bindings";
   import BrandMark from "../components/BrandMark.svelte";
+  import MergeDialog from "../components/MergeDialog.svelte";
   import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
+  import { lacquerVar } from "../spotlight/selection";
   import {
     applyThemeChoice,
     loadSavedTheme,
@@ -14,6 +16,7 @@
   import type {
     BoardNodeItem_Serialize as BoardNodeItem,
     BoardSummary,
+    CollectionSummary,
     ImportPathsResult,
     IndexingProgress_Serialize as IndexingProgress,
     UnitDetail_Serialize as UnitDetail,
@@ -208,6 +211,7 @@
   let stageEl: HTMLDivElement | undefined = $state();
   let engine: SpatialCanvasEngine | null = null;
   let boards = $state<BoardSummary[]>([]);
+  let collections = $state<CollectionSummary[]>([]);
   let activeBoardId = $state<number | null>(null);
   let selectedRect = $state<SelectedCardRect | null>(null);
   let selectedDetail = $state<UnitDetail | null>(null);
@@ -217,6 +221,9 @@
   let toast = $state<string | null>(null);
   let errorMessage = $state<string | null>(null);
   let showBoardMenu = $state(false);
+  let showFolderPickerInMenu = $state(false);
+  let showMergeBoardsModal = $state(false);
+  let mergeBusy = $state(false);
   let showShortcutsPopover = $state(false);
   let creatingBoard = $state(false);
   let newBoardName = $state("");
@@ -232,6 +239,13 @@
   let knownCardIds = new Set<number>();
   let cameraSaveTimer: ReturnType<typeof setTimeout> | null = null;
   const activeBoard = $derived(boards.find((b) => b.id === activeBoardId) ?? null);
+  const boardMergeOptions = $derived(
+    boards.map((b) => ({
+      id: b.id,
+      name: b.name,
+      count: b.node_count,
+    })),
+  );
   const visibleIndexingError = $derived(
     progress?.last_error && progress.last_error !== dismissedIndexingError
       ? progress.last_error
@@ -487,7 +501,7 @@
         return;
       }
       if (clipRes.data.has_bitmap) {
-        const res = await commands.saveClipboardImageAndIndex(null, activeBoardId);
+        const res = await commands.saveClipboardImageAndIndex(null, activeBoardId, null);
         if (res.status === "ok") {
           showToast(t.boardSavedClip);
         } else {
@@ -518,6 +532,7 @@
         thumb_key: card.thumbKey,
         dominant_rgb: card.dominantRgb,
         extracted_text: card.snippet,
+        collection_ids: [],
       };
       return;
     }
@@ -628,6 +643,57 @@
       errorMessage = err instanceof Error ? err.message : String(err);
     } finally {
       pickingFiles = false;
+    }
+  }
+
+  async function refreshCollections() {
+    if (!isTauri) return;
+    const res = await commands.listCollections();
+    if (res.status === "ok") {
+      collections = res.data;
+    }
+  }
+
+  async function addFromCollection(col: CollectionSummary) {
+    if (!isTauri || activeBoardId === null) {
+      showBoardMenu = false;
+      showFolderPickerInMenu = false;
+      showToast(t.addedFromFolderToast(col.asset_count, col.name));
+      return;
+    }
+    const res = await commands.populateBoardFromCollection(activeBoardId, col.id, 1000);
+    if (res.status === "ok") {
+      showBoardMenu = false;
+      showFolderPickerInMenu = false;
+      await loadBoard(activeBoardId, false);
+      showToast(t.addedFromFolderToast(res.data, col.name));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function confirmMergeBoards(
+    sourceBoardId: number,
+    targetBoardId: number,
+    keepSource: boolean,
+  ) {
+    if (!isTauri) {
+      showMergeBoardsModal = false;
+      showToast(t.mergedBoardsToast(6));
+      return;
+    }
+    mergeBusy = true;
+    try {
+      const res = await commands.mergeBoards(sourceBoardId, targetBoardId, keepSource);
+      if (res.status === "ok") {
+        showMergeBoardsModal = false;
+        await loadBoard(res.data.target_board_id, true);
+        showToast(t.mergedBoardsToast(res.data.moved_count));
+      } else {
+        errorMessage = res.error;
+      }
+    } finally {
+      mergeBusy = false;
     }
   }
 
@@ -759,10 +825,13 @@
 
     if (ev.key === "Escape") {
       ev.preventDefault();
-      if (showShortcutsPopover) {
+      if (showMergeBoardsModal) {
+        showMergeBoardsModal = false;
+      } else if (showShortcutsPopover) {
         showShortcutsPopover = false;
       } else if (showBoardMenu) {
         showBoardMenu = false;
+        showFolderPickerInMenu = false;
         creatingBoard = false;
         renamingBoard = false;
         confirmingDeleteBoard = false;
@@ -802,6 +871,10 @@
       }
       if (sp.get("boardMenu") === "1") {
         showBoardMenu = true;
+        showFolderPickerInMenu = true;
+      }
+      if (sp.get("mergeBoard") === "1") {
+        showMergeBoardsModal = true;
       }
       if (sp.get("shortcuts") === "1") {
         showShortcutsPopover = true;
@@ -809,6 +882,7 @@
     }
     let lastSelectedId: number | null = null;
     let unlistenBoard: (() => void) | null = null;
+    let unlistenCollections: (() => void) | null = null;
     let unlistenProgress: (() => void) | null = null;
     let unlistenDrag: (() => void) | null = null;
 
@@ -889,22 +963,37 @@
       };
 
       if (stressFixture) {
+        const now = Date.now();
         boards = [
           {
             id: 1,
             name: stressFixture.cards.length >= 100 ? "Stress Board" : "Preview Board",
-            updated_ms: Date.now(),
+            updated_ms: now,
             node_count: stressFixture.cards.length,
           },
+          {
+            id: 2,
+            name: "Architecture Notes",
+            updated_ms: now - 1000,
+            node_count: 8,
+          },
+        ];
+        collections = [
+          { id: 1, name: "Arquitectura Core", color_tag: "emerald", asset_count: 3, created_ms: now, updated_ms: now },
+          { id: 2, name: "Referencias SQL", color_tag: "cobalt", asset_count: 3, created_ms: now, updated_ms: now },
+          { id: 3, name: "Benchmarks RAM", color_tag: "ochre", asset_count: 2, created_ms: now, updated_ms: now },
         ];
         activeBoardId = 1;
         created.setCards(stressFixture.cards, true);
       } else {
-        await loadBoard(route.boardId, true);
+        await Promise.all([loadBoard(route.boardId, true), refreshCollections()]);
         unlistenBoard = await events.boardUpdatedEvent.listen((ev) => {
           if (activeBoardId === null || ev.payload.board_id === activeBoardId) {
             void loadBoard(ev.payload.board_id, false);
           }
+        });
+        unlistenCollections = await events.collectionsUpdatedEvent.listen(() => {
+          void refreshCollections();
         });
         unlistenProgress = await events.indexingProgressEvent.listen((ev) => {
           progress = ev.payload;
@@ -966,6 +1055,7 @@
       window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("pagehide", handleBeforeUnload);
       if (unlistenBoard) unlistenBoard();
+      if (unlistenCollections) unlistenCollections();
       if (unlistenProgress) unlistenProgress();
       if (unlistenDrag) unlistenDrag();
     };
@@ -1113,6 +1203,53 @@
               >
                 <span>{t.addAllIndexed}</span>
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                onclick={() => {
+                  showFolderPickerInMenu = !showFolderPickerInMenu;
+                }}
+              >
+                <span>{t.addFromFolderAction}</span>
+                <span class="menu-count">{showFolderPickerInMenu ? "▾" : "▸"}</span>
+              </button>
+              {#if showFolderPickerInMenu}
+                <div class="menu-sublist">
+                  {#if collections.length === 0}
+                    <span class="menu-empty-note">{t.noFoveaFoldersYet}</span>
+                  {:else}
+                    {#each collections as col (col.id)}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item menu-subitem"
+                        onclick={() => void addFromCollection(col)}
+                      >
+                        <span class="menu-folder-left">
+                          <span class="menu-folder-dot" style:background={lacquerVar(col.color_tag)}></span>
+                          <span>{col.name}</span>
+                        </span>
+                        <span class="menu-count">{col.asset_count}</span>
+                      </button>
+                    {/each}
+                  {/if}
+                </div>
+              {/if}
+              {#if boards.length > 1 && activeBoard}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="menu-item"
+                  onclick={() => {
+                    showBoardMenu = false;
+                    showFolderPickerInMenu = false;
+                    showMergeBoardsModal = true;
+                  }}
+                >
+                  <span>{t.mergeWithBoardAction}</span>
+                </button>
+              {/if}
               {#if boards.length > 1 && activeBoard}
                 <button
                   type="button"
@@ -1219,6 +1356,21 @@
         onSaveNote={(note) => void saveSelectedNote(note)}
         onRemove={() => void removeSelected()}
         onClose={() => engine?.selectCard(null)}
+      />
+    {/if}
+
+    {#if showMergeBoardsModal && boards.length >= 2 && activeBoardId !== null}
+      <MergeDialog
+        mode="boards"
+        options={boardMergeOptions}
+        initialSourceId={boards.find((b) => b.id !== activeBoardId)?.id ?? activeBoardId}
+        initialTargetId={activeBoardId}
+        {lang}
+        busy={mergeBusy}
+        onConfirm={(src, dst, keep) => void confirmMergeBoards(src, dst, keep)}
+        onClose={() => {
+          if (!mergeBusy) showMergeBoardsModal = false;
+        }}
       />
     {/if}
 

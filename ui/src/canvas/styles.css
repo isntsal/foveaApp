@@ -151,6 +151,39 @@
   font-variant-numeric: tabular-nums;
 }
 
+.menu-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 4px 10px;
+}
+
+.menu-subitem {
+  padding: 5px 8px;
+}
+
+.menu-folder-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu-folder-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.menu-empty-note {
+  padding: 4px 8px;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
 .menu-divider {
   height: 1px;
   background: var(--border-subtle);
