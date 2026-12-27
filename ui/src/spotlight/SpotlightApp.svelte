@@ -1464,12 +1464,10 @@
           {/if}
         </div>
       {:else if viewMode === "list"}
-        <div class="plate-list" bind:this={gridEl} role="list">
+        <div class="plate-list" bind:this={gridEl}>
           {#each hits as hit, idx (hit.unit_id)}
-            {@const sig = classifyMatchSignal(hit)}
             <button
               type="button"
-              role="listitem"
               data-plate-idx={idx}
               class={["list-row", idx === selectedIndex && "selected"]}
               onclick={() => void selectIndex(idx)}
@@ -1495,8 +1493,10 @@
                   {#if hit.kind === "pdf"}
                     <span class="plate-page">p. {hit.unit_index + 1}</span>
                   {/if}
-                  {#if sig !== "index"}
-                    <span class={["signal-badge", `sig-${sig}`]}>{signalLabel(sig)}</span>
+                  {#if classifyMatchSignal(hit) !== "index"}
+                    <span class={["signal-badge", `sig-${classifyMatchSignal(hit)}`]}>
+                      {signalLabel(classifyMatchSignal(hit))}
+                    </span>
                   {/if}
                 </div>
                 <span class="list-path">{hit.rel_path}</span>
@@ -1514,7 +1514,6 @@
       {:else}
         <div class="plate-grid" bind:this={gridEl}>
           {#each hits as hit, idx (hit.unit_id)}
-            {@const sig = classifyMatchSignal(hit)}
             <button
               type="button"
               data-plate-idx={idx}
@@ -1542,8 +1541,10 @@
                   {#if hit.kind === "pdf"}
                     <span class="plate-page">p. {hit.unit_index + 1}</span>
                   {/if}
-                  {#if sig !== "index"}
-                    <span class={["signal-badge", `sig-${sig}`]}>{signalLabel(sig)}</span>
+                  {#if classifyMatchSignal(hit) !== "index"}
+                    <span class={["signal-badge", `sig-${classifyMatchSignal(hit)}`]}>
+                      {signalLabel(classifyMatchSignal(hit))}
+                    </span>
                   {/if}
                 </div>
               </div>
