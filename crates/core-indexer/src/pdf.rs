@@ -4,10 +4,16 @@ use image::DynamicImage;
 use pdfium_render::prelude::*;
 use std::path::Path;
 
+pub const PDF_SCANNED_OCR_TEXT_THRESHOLD: usize = 40;
+pub const PDF_SCANNED_RENDER_WIDTH: i32 = 1440;
+pub const PDF_VISUAL_RENDER_WIDTH: i32 = 640;
+pub const PDF_MAX_RENDER_HEIGHT: i32 = 2400;
+
 pub struct ExtractedPdfPage {
     pub page_index: usize,
     pub text: String,
     pub needs_visual_index: bool,
+    pub needs_ocr: bool,
     pub rendered: Option<DynamicImage>,
 }
 
@@ -45,9 +51,18 @@ where
             }
         }
 
-        let needs_visual_index = has_vector_or_image || text.trim().len() < 120;
-        let rendered = if needs_visual_index {
-            let cfg = PdfRenderConfig::new().set_target_width(640);
+        let trimmed_len = text.trim().len();
+        let needs_ocr = trimmed_len < PDF_SCANNED_OCR_TEXT_THRESHOLD;
+        let needs_visual_index = has_vector_or_image || trimmed_len < 120;
+        let rendered = if needs_visual_index || needs_ocr {
+            let target_width = if needs_ocr {
+                PDF_SCANNED_RENDER_WIDTH
+            } else {
+                PDF_VISUAL_RENDER_WIDTH
+            };
+            let cfg = PdfRenderConfig::new()
+                .set_target_width(target_width)
+                .set_maximum_height(PDF_MAX_RENDER_HEIGHT);
             let bmp = page
                 .render_with_config(&cfg)
                 .map_err(|e| IndexerError::Pdf(e.to_string()))?;
@@ -63,6 +78,7 @@ where
             page_index: idx,
             text,
             needs_visual_index,
+            needs_ocr,
             rendered,
         })?;
     }

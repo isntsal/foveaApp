@@ -1,7 +1,9 @@
 use anyhow::Result;
 use clap::Parser;
 use core_indexer::{for_each_pdf_page, generate_thumbnails};
-use core_inference::{OcrEngine, SiglipTextEncoder, SiglipVisionEncoder, quantize_i8};
+use core_inference::{
+    OcrEngine, OcrVariant, SiglipTextEncoder, SiglipVisionEncoder, quantize_i8, resolve_ocr_models,
+};
 use memex_types::{
     IndexedUnitData, WORKER_FRAME_PREFIX, WorkerRequest, WorkerRequestEnvelope, WorkerResponse,
     WorkerResponseEnvelope,
@@ -28,6 +30,8 @@ struct Args {
     #[arg(long, default_value = "cpu")]
     ocr_device: String,
     #[arg(long)]
+    ocr_variant: Option<String>,
+    #[arg(long)]
     text_model: Option<PathBuf>,
     #[arg(long)]
     tokenizer: Option<PathBuf>,
@@ -47,6 +51,62 @@ struct WorkerState {
     vision: Option<SiglipVisionEncoder>,
     ocr: Option<OcrEngine>,
     pdfium: Option<Pdfium>,
+}
+
+fn load_ocr_engine(
+    models_dir: &Path,
+    ocr_device: &str,
+    variant: Option<OcrVariant>,
+) -> Result<OcrEngine> {
+    let files = resolve_ocr_models(models_dir, variant).ok_or_else(|| {
+        anyhow::anyhow!(
+            "no compatible PP-OCRv6/v5 model files found in {}",
+            models_dir.display()
+        )
+    })?;
+    if ocr_device.eq_ignore_ascii_case("dml") {
+        Ok(OcrEngine::load(
+            &files.det_path,
+            &files.rec_path,
+            &files.dict_path,
+        )?)
+    } else {
+        Ok(OcrEngine::load_cpu(
+            &files.det_path,
+            &files.rec_path,
+            &files.dict_path,
+            4,
+        )?)
+    }
+}
+
+fn merge_pdf_page_text(digital_text: String, ocr_text: &str) -> String {
+    let ocr_trimmed = ocr_text.trim();
+    if ocr_trimmed.is_empty() {
+        return digital_text;
+    }
+    let dig_trimmed = digital_text.trim();
+    if dig_trimmed.is_empty() {
+        return ocr_trimmed.to_string();
+    }
+    if ocr_trimmed
+        .to_lowercase()
+        .contains(&dig_trimmed.to_lowercase())
+    {
+        ocr_trimmed.to_string()
+    } else {
+        format!("{dig_trimmed}\n{ocr_trimmed}")
+    }
+}
+
+fn parse_ocr_variant(raw: Option<&str>) -> Result<Option<OcrVariant>> {
+    match raw {
+        None => Ok(None),
+        Some(s) if s.eq_ignore_ascii_case("auto") => Ok(None),
+        Some(s) => OcrVariant::from_str_opt(s)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("unknown --ocr-variant '{s}'")),
+    }
 }
 
 fn open_image_any_format(path: &Path) -> Result<image::DynamicImage> {
@@ -108,14 +168,8 @@ impl WorkerState {
 
     fn ensure_ocr(&mut self) -> Result<&OcrEngine> {
         if self.ocr.is_none() {
-            let det = self.args.models_dir.join("pp-ocrv5_mobile_det.onnx");
-            let rec = self.args.models_dir.join("latin_pp-ocrv5_mobile_rec.onnx");
-            let dict = self.args.models_dir.join("ppocrv5_latin_dict.txt");
-            let engine = if self.args.ocr_device.eq_ignore_ascii_case("dml") {
-                OcrEngine::load(&det, &rec, &dict)?
-            } else {
-                OcrEngine::load_cpu(&det, &rec, &dict, 4)?
-            };
+            let variant = parse_ocr_variant(self.args.ocr_variant.as_deref())?;
+            let engine = load_ocr_engine(&self.args.models_dir, &self.args.ocr_device, variant)?;
             self.ocr = Some(engine);
         }
         Ok(self.ocr.as_ref().unwrap())
@@ -179,18 +233,39 @@ impl WorkerState {
             } => {
                 // Ensure PDFium and Vision are initialized before streaming pages so we
                 // can hold disjoint mutable/immutable borrows cleanly and drop each page
-                // bitmap immediately after thumbnailing + vision embedding.
+                // bitmap immediately after optional OCR + thumbnailing + vision embedding.
+                let ocr_variant = parse_ocr_variant(self.args.ocr_variant.as_deref())?;
                 let _ = self.ensure_pdfium()?;
                 let _ = self.ensure_vision()?;
                 let pdfium = self.pdfium.as_ref().unwrap();
                 let vision = self.vision.as_mut().unwrap();
+                let ocr_slot = &mut self.ocr;
+                let models_dir = &self.args.models_dir;
+                let ocr_device = &self.args.ocr_device;
 
                 let mut dominant_rgb: Option<u32> = None;
                 let mut units = Vec::new();
                 let cache_path = Path::new(&cache_dir);
 
                 let page_count = for_each_pdf_page(pdfium, Path::new(&path), |page| {
+                    let mut extracted_text = page.text;
                     let (thumb_key, vec_int8) = if let Some(img) = page.rendered {
+                        if page.needs_ocr {
+                            if ocr_slot.is_none() {
+                                let engine = load_ocr_engine(models_dir, ocr_device, ocr_variant)
+                                    .map_err(|e| {
+                                    core_indexer::IndexerError::Worker(e.to_string())
+                                })?;
+                                *ocr_slot = Some(engine);
+                            }
+                            let rgb = img.to_rgb8();
+                            let ocr_text = ocr_slot
+                                .as_ref()
+                                .unwrap()
+                                .recognize_image(&rgb)
+                                .map_err(|e| core_indexer::IndexerError::Worker(e.to_string()))?;
+                            extracted_text = merge_pdf_page_text(extracted_text, &ocr_text);
+                        }
                         let key = format!("{blake3_hex}_p{}", page.page_index);
                         let dom = generate_thumbnails(&img, cache_path, &key)?;
                         if dominant_rgb.is_none() {
@@ -205,7 +280,7 @@ impl WorkerState {
                     };
                     units.push(IndexedUnitData {
                         unit_index: page.page_index as i32,
-                        extracted_text: page.text,
+                        extracted_text,
                         thumb_key,
                         vec_int8,
                     });
