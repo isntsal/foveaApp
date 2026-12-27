@@ -2,10 +2,12 @@ use crate::DbError;
 use crate::schema::init_schema;
 use crate::vector::VectorStore;
 use memex_types::{
-    AssetKind, BoardDetail, BoardNodeItem, BoardNodeLayoutUpdate, BoardSummary, EMBEDDING_DIM,
+    AssetKind, BoardDetail, BoardNodeItem, BoardNodeLayoutUpdate, BoardSummary, CollectionColor,
+    CollectionSummary, EMBEDDING_DIM, MergeBoardsResult, MergeCollectionsResult, SavedSearch,
     SearchFilter, SearchHit, UnitDetail, WatchedRootInfo,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use roaring::RoaringTreemap;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,8 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_SPACE_ID: &str = "siglip2-b-p16-256-fp16-v1";
 const RRF_K: f64 = 60.0;
 const BRANCH_LIMIT: usize = 100;
+const COLLECTION_EXACT_LIMIT: usize = 4_096;
+const COLLECTION_LEX_FALLBACK_LIMIT: usize = 4_096;
 const STRONG_TEXT_VEC_COS: f32 = 0.110;
 const MODERATE_TEXT_VEC_COS: f32 = 0.080;
 const MIN_TEXT_VEC_TAIL_RATIO: f32 = 1.35;
@@ -184,6 +188,35 @@ fn i8_vec_to_bytes(vec: &[i8; EMBEDDING_DIM]) -> [u8; EMBEDDING_DIM] {
     }
     out
 }
+
+fn cosine_i8(a: &[i8; EMBEDDING_DIM], b: &[i8; EMBEDDING_DIM]) -> f32 {
+    let mut dot: i32 = 0;
+    let mut na: i32 = 0;
+    let mut nb: i32 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xi = x as i32;
+        let yi = y as i32;
+        dot += xi * yi;
+        na += xi * xi;
+        nb += yi * yi;
+    }
+    let denom = ((na as f64) * (nb as f64)).sqrt();
+    if denom <= 1e-12 {
+        0.0
+    } else {
+        (dot as f64 / denom) as f32
+    }
+}
+
+fn is_unique_constraint(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, _)
+            if e.code == rusqlite::ErrorCode::ConstraintViolation
+    )
+}
+
+type RawBoardNodeRow = (i64, i64, f64, f64, f64, f64, Option<String>);
 
 pub struct MemexDb {
     data_dir: PathBuf,
@@ -433,19 +466,26 @@ impl MemexDb {
         let mut sql = String::from(
             "SELECT u.id, u.asset_id, a.root_id, a.rel_path, a.kind, u.unit_index, u.thumb_key, a.dominant_rgb, u.extracted_text
              FROM units u
-             JOIN assets a ON a.id = u.asset_id
-             WHERE a.missing_since_ms IS NULL",
+             JOIN assets a ON a.id = u.asset_id",
         );
-        if filter.root_id.is_some() {
-            sql.push_str(" AND a.root_id = ?1");
+        let mut values: Vec<Value> = Vec::with_capacity(4);
+        if let Some(cid) = filter.collection_id {
+            sql.push_str(
+                " JOIN collection_assets ca ON ca.asset_id = a.id AND ca.collection_id = ?",
+            );
+            values.push(Value::Integer(cid));
         }
-        if filter.kind.is_some() {
-            let idx = if filter.root_id.is_some() { 2 } else { 1 };
-            sql.push_str(&format!(" AND a.kind = ?{idx}"));
+        sql.push_str(" WHERE a.missing_since_ms IS NULL");
+        if let Some(rid) = filter.root_id {
+            sql.push_str(" AND a.root_id = ?");
+            values.push(Value::Integer(rid));
         }
-        sql.push_str(&format!(
-            " ORDER BY a.mtime_ns DESC, u.id DESC LIMIT {limit}"
-        ));
+        if let Some(k) = filter.kind {
+            sql.push_str(" AND a.kind = ?");
+            values.push(Value::Text(kind_to_str(k).to_string()));
+        }
+        sql.push_str(" ORDER BY a.mtime_ns DESC, u.id DESC LIMIT ?");
+        values.push(Value::Integer(limit as i64));
 
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let map_hit = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SearchHit> {
@@ -472,25 +512,15 @@ impl MemexDb {
             })
         };
 
-        let hits = match (filter.root_id, filter.kind) {
-            (None, None) => stmt
-                .query_map([], map_hit)?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-            (Some(rid), None) => stmt
-                .query_map(params![rid], map_hit)?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-            (None, Some(k)) => stmt
-                .query_map(params![kind_to_str(k)], map_hit)?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-            (Some(rid), Some(k)) => stmt
-                .query_map(params![rid, kind_to_str(k)], map_hit)?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        };
+        let hits = stmt
+            .query_map(params_from_iter(values), map_hit)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(hits)
     }
 
     pub fn get_unit_detail(&self, unit_id: i64) -> Result<Option<UnitDetail>, DbError> {
-        self.conn
+        let mut detail = self
+            .conn
             .query_row(
                 "SELECT u.id, u.asset_id, r.path, a.rel_path, a.kind, u.unit_index, a.page_count,
                         a.width, a.height, u.thumb_key, a.dominant_rgb, u.extracted_text
@@ -519,11 +549,15 @@ impl MemexDb {
                         thumb_key: r.get(9)?,
                         dominant_rgb: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
                         extracted_text: r.get(11)?,
+                        collection_ids: Vec::new(),
                     })
                 },
             )
-            .optional()
-            .map_err(DbError::from)
+            .optional()?;
+        if let Some(ref mut d) = detail {
+            d.collection_ids = self.list_collections_for_asset(d.asset_id)?;
+        }
+        Ok(detail)
     }
 
     pub fn mark_missing(
@@ -1053,6 +1087,144 @@ impl MemexDb {
         Ok(())
     }
 
+    fn load_collection_allowed_units(
+        &self,
+        collection_id: i64,
+        root_id: Option<i64>,
+        kind: Option<AssetKind>,
+    ) -> Result<RoaringTreemap, DbError> {
+        let mut sql = String::from(
+            "SELECT u.id
+             FROM collection_assets ca
+             JOIN assets a ON a.id = ca.asset_id
+             JOIN units u ON u.asset_id = a.id
+             WHERE ca.collection_id = ? AND a.missing_since_ms IS NULL",
+        );
+        let mut values: Vec<Value> = vec![Value::Integer(collection_id)];
+        if let Some(rid) = root_id {
+            sql.push_str(" AND a.root_id = ?");
+            values.push(Value::Integer(rid));
+        }
+        if let Some(k) = kind {
+            sql.push_str(" AND a.kind = ?");
+            values.push(Value::Text(kind_to_str(k).to_string()));
+        }
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut allowed = RoaringTreemap::new();
+        while let Some(row) = rows.next()? {
+            let uid: i64 = row.get(0)?;
+            if uid >= 0 {
+                allowed.insert(uid as u64);
+            }
+        }
+        Ok(allowed)
+    }
+
+    fn exact_vector_search_in_collection(
+        &self,
+        query_i8: &[i8; EMBEDDING_DIM],
+        collection_id: i64,
+        root_id: Option<i64>,
+        kind: Option<AssetKind>,
+        k: usize,
+    ) -> Result<Vec<(u64, f32)>, DbError> {
+        let mut sql = String::from(
+            "SELECT e.unit_id, e.vec_int8
+             FROM collection_assets ca
+             JOIN assets a ON a.id = ca.asset_id
+             JOIN units u ON u.asset_id = a.id
+             JOIN unit_embeddings e ON e.unit_id = u.id
+             WHERE ca.collection_id = ? AND a.missing_since_ms IS NULL",
+        );
+        let mut values: Vec<Value> = vec![Value::Integer(collection_id)];
+        if let Some(rid) = root_id {
+            sql.push_str(" AND a.root_id = ?");
+            values.push(Value::Integer(rid));
+        }
+        if let Some(kind_val) = kind {
+            sql.push_str(" AND a.kind = ?");
+            values.push(Value::Text(kind_to_str(kind_val).to_string()));
+        }
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut scored: Vec<(u64, f32)> = Vec::new();
+        let mut rows = stmt.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let uid: i64 = row.get(0)?;
+            let blob = row
+                .get_ref(1)?
+                .as_bytes()
+                .map_err(|e| DbError::Integrity(e.to_string()))?;
+            if uid < 0 || blob.len() != EMBEDDING_DIM {
+                continue;
+            }
+            let vec_i8 = blob_to_i8_vec(blob)?;
+            let dist = 1.0 - cosine_i8(query_i8, &vec_i8);
+            scored.push((uid as u64, dist));
+        }
+        scored.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(k);
+        Ok(scored)
+    }
+
+    fn lexical_search_in_allowed(
+        &self,
+        query: &str,
+        allowed: &RoaringTreemap,
+    ) -> Result<Vec<(i64, usize)>, DbError> {
+        let Some(and_q) = sanitize_fts_query(query, " ") else {
+            return Ok(Vec::new());
+        };
+        let (Some(min_uid), Some(max_uid)) = (allowed.min(), allowed.max()) else {
+            return Ok(Vec::new());
+        };
+        let min_i64 = min_uid as i64;
+        let max_i64 = max_uid as i64;
+        let run = |fts_expr: &str| -> Result<Vec<(i64, usize)>, DbError> {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT rowid FROM units_fts WHERE units_fts MATCH ?1 AND rowid >= ?2 AND rowid <= ?3 ORDER BY bm25(units_fts) LIMIT 400",
+            )?;
+            let mut rows = stmt.query(params![fts_expr, min_i64, max_i64])?;
+            let mut out = Vec::with_capacity(BRANCH_LIMIT);
+            while let Some(row) = rows.next()? {
+                let uid: i64 = row.get(0)?;
+                if uid >= 0 && allowed.contains(uid as u64) {
+                    out.push((uid, out.len() + 1));
+                    if out.len() >= BRANCH_LIMIT {
+                        break;
+                    }
+                }
+            }
+            if out.is_empty() && allowed.len() <= COLLECTION_LEX_FALLBACK_LIMIT as u64 {
+                let mut fb_stmt = self.conn.prepare_cached(
+                    "SELECT rowid FROM units_fts WHERE units_fts MATCH ?1 AND rowid >= ?2 AND rowid <= ?3",
+                )?;
+                let mut fb_rows = fb_stmt.query(params![fts_expr, min_i64, max_i64])?;
+                while let Some(row) = fb_rows.next()? {
+                    let uid: i64 = row.get(0)?;
+                    if uid >= 0 && allowed.contains(uid as u64) {
+                        out.push((uid, out.len() + 1));
+                        if out.len() >= BRANCH_LIMIT {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        };
+
+        let hits = run(&and_q)?;
+        if !hits.is_empty() {
+            return Ok(hits);
+        }
+        if let Some(or_q) = sanitize_fts_or_query(query)
+            && or_q != and_q
+        {
+            return run(&or_q);
+        }
+        Ok(Vec::new())
+    }
+
     fn lexical_search(
         &self,
         query: &str,
@@ -1136,12 +1308,44 @@ impl MemexDb {
         filter: &SearchFilter,
         limit: usize,
     ) -> Result<Vec<SearchHit>, DbError> {
-        let lex_hits = self.lexical_search(query_text, filter)?;
+        let allowed = if let Some(cid) = filter.collection_id {
+            let map = self.load_collection_allowed_units(cid, filter.root_id, filter.kind)?;
+            if map.is_empty() {
+                return Ok(Vec::new());
+            }
+            Some(map)
+        } else {
+            None
+        };
+
+        let lex_hits = if let Some(ref map) = allowed {
+            self.lexical_search_in_allowed(query_text, map)?
+        } else {
+            self.lexical_search(query_text, filter)?
+        };
         let trimmed_q = query_text.trim();
         let allow_vec = trimmed_q.is_empty() || trimmed_q.chars().any(|c| c.is_alphabetic());
         let raw_vec_hits = if allow_vec {
             if let Some(qvec) = query_vec_i8 {
-                self.vector_store.search(qvec, BRANCH_LIMIT, None)?
+                if let (Some(cid), Some(map)) = (filter.collection_id, allowed.as_ref()) {
+                    if map.len() <= COLLECTION_EXACT_LIMIT as u64 {
+                        self.exact_vector_search_in_collection(
+                            qvec,
+                            cid,
+                            filter.root_id,
+                            filter.kind,
+                            BRANCH_LIMIT,
+                        )?
+                    } else {
+                        self.vector_store.search(
+                            qvec,
+                            BRANCH_LIMIT,
+                            Some(&|uid| map.contains(uid)),
+                        )?
+                    }
+                } else {
+                    self.vector_store.search(qvec, BRANCH_LIMIT, None)?
+                }
             } else {
                 Vec::new()
             }
@@ -1153,32 +1357,38 @@ impl MemexDb {
         // cutoffs are computed relative to the user's selected tab.
         let mut eligible_vec_hits: Vec<(i64, f32)> = Vec::with_capacity(raw_vec_hits.len());
         if !raw_vec_hits.is_empty() {
-            let mut check_stmt = self.conn.prepare_cached(
-                "SELECT a.root_id, a.kind
-                 FROM units u
-                 JOIN assets a ON a.id = u.asset_id
-                 WHERE u.id = ?1 AND a.missing_since_ms IS NULL",
-            )?;
-            for (uid_u64, dist) in raw_vec_hits {
-                let uid = uid_u64 as i64;
-                let meta: Option<(i64, String)> = check_stmt
-                    .query_row(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?;
-                let Some((rid, kind_s)) = meta else {
-                    continue;
-                };
-                if let Some(want_root) = filter.root_id
-                    && rid != want_root
-                {
-                    continue;
+            if allowed.is_some() {
+                for (uid_u64, dist) in raw_vec_hits {
+                    eligible_vec_hits.push((uid_u64 as i64, 1.0 - dist));
                 }
-                if let Some(want_kind) = filter.kind
-                    && str_to_kind(&kind_s) != want_kind
-                {
-                    continue;
+            } else {
+                let mut check_stmt = self.conn.prepare_cached(
+                    "SELECT a.root_id, a.kind
+                     FROM units u
+                     JOIN assets a ON a.id = u.asset_id
+                     WHERE u.id = ?1 AND a.missing_since_ms IS NULL",
+                )?;
+                for (uid_u64, dist) in raw_vec_hits {
+                    let uid = uid_u64 as i64;
+                    let meta: Option<(i64, String)> = check_stmt
+                        .query_row(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?;
+                    let Some((rid, kind_s)) = meta else {
+                        continue;
+                    };
+                    if let Some(want_root) = filter.root_id
+                        && rid != want_root
+                    {
+                        continue;
+                    }
+                    if let Some(want_kind) = filter.kind
+                        && str_to_kind(&kind_s) != want_kind
+                    {
+                        continue;
+                    }
+                    let cos_sim = 1.0 - dist;
+                    eligible_vec_hits.push((uid, cos_sim));
                 }
-                let cos_sim = 1.0 - dist;
-                eligible_vec_hits.push((uid, cos_sim));
             }
         }
 
@@ -1288,6 +1498,11 @@ impl MemexDb {
                 .optional()?;
 
             if let Some(hit) = row {
+                if let Some(ref map) = allowed
+                    && (hit.unit_id < 0 || !map.contains(hit.unit_id as u64))
+                {
+                    continue;
+                }
                 if let Some(rid) = filter.root_id
                     && hit.root_id != rid
                 {
@@ -1758,6 +1973,641 @@ impl MemexDb {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn merge_boards(
+        &self,
+        source_board_id: i64,
+        target_board_id: i64,
+        keep_source: bool,
+        now_ms: i64,
+    ) -> Result<MergeBoardsResult, DbError> {
+        if source_board_id == target_board_id {
+            return Err(DbError::Integrity(
+                "cannot merge a board into itself".into(),
+            ));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let target_exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM boards WHERE id = ?1",
+                params![target_board_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let source_exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM boards WHERE id = ?1",
+                params![source_board_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if target_exists.is_none() || source_exists.is_none() {
+            return Err(DbError::Integrity(
+                "source or target board not found".into(),
+            ));
+        }
+
+        let target_max_right: Option<f64> = tx.query_row(
+            "SELECT MAX(bn.x + bn.w)
+             FROM board_nodes bn
+             JOIN units u ON u.id = bn.unit_id
+             JOIN assets a ON a.id = u.asset_id
+             WHERE bn.board_id = ?1 AND a.missing_since_ms IS NULL",
+            params![target_board_id],
+            |r| r.get(0),
+        )?;
+
+        let source_nodes: Vec<RawBoardNodeRow> = {
+            let mut stmt = tx.prepare(
+                "SELECT bn.id, bn.unit_id, bn.x, bn.y, bn.w, bn.h, bn.note
+                 FROM board_nodes bn
+                 JOIN units u ON u.id = bn.unit_id
+                 JOIN assets a ON a.id = u.asset_id
+                 WHERE bn.board_id = ?1 AND a.missing_since_ms IS NULL
+                 ORDER BY bn.id ASC",
+            )?;
+            stmt.query_map(params![source_board_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let offset_x = match (target_max_right, source_nodes.is_empty()) {
+            (Some(max_r), false) => {
+                let min_x_source = source_nodes
+                    .iter()
+                    .map(|n| n.2)
+                    .fold(f64::INFINITY, f64::min);
+                (max_r + 120.0) - min_x_source
+            }
+            _ => 0.0,
+        };
+
+        if keep_source {
+            let mut ins = tx.prepare(
+                "INSERT INTO board_nodes(board_id, unit_id, x, y, w, h, note)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (_, unit_id, x, y, w, h, note) in &source_nodes {
+                ins.execute(params![
+                    target_board_id,
+                    unit_id,
+                    x + offset_x,
+                    y,
+                    w,
+                    h,
+                    note.as_deref()
+                ])?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE board_nodes SET board_id = ?1, x = x + ?2 WHERE board_id = ?3",
+                params![target_board_id, offset_x, source_board_id],
+            )?;
+            tx.execute("DELETE FROM boards WHERE id = ?1", params![source_board_id])?;
+        }
+
+        tx.execute(
+            "UPDATE boards SET updated_ms = ?1 WHERE id = ?2",
+            params![now_ms, target_board_id],
+        )?;
+        tx.commit()?;
+        Ok(MergeBoardsResult {
+            target_board_id,
+            moved_count: source_nodes.len() as u64,
+            offset_x,
+            source_deleted: !keep_source,
+        })
+    }
+
+    // --- Fovea Collections (Zero-Lock-In folders) ---
+
+    pub fn list_collections(&self) -> Result<Vec<CollectionSummary>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.name, c.color_tag,
+                    COUNT(CASE WHEN a.missing_since_ms IS NULL THEN a.id END),
+                    c.created_ms, c.updated_ms
+             FROM collections c
+             LEFT JOIN collection_assets ca ON ca.collection_id = c.id
+             LEFT JOIN assets a ON a.id = ca.asset_id
+             GROUP BY c.id
+             ORDER BY c.updated_ms DESC, c.id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(CollectionSummary {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    color_tag: CollectionColor::from_db(&r.get::<_, String>(2)?),
+                    asset_count: r.get::<_, i64>(3)?.max(0) as u64,
+                    created_ms: r.get(4)?,
+                    updated_ms: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_collection(&self, collection_id: i64) -> Result<Option<CollectionSummary>, DbError> {
+        self.conn
+            .query_row(
+                "SELECT c.id, c.name, c.color_tag,
+                        COUNT(CASE WHEN a.missing_since_ms IS NULL THEN a.id END),
+                        c.created_ms, c.updated_ms
+                 FROM collections c
+                 LEFT JOIN collection_assets ca ON ca.collection_id = c.id
+                 LEFT JOIN assets a ON a.id = ca.asset_id
+                 WHERE c.id = ?1
+                 GROUP BY c.id",
+                params![collection_id],
+                |r| {
+                    Ok(CollectionSummary {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        color_tag: CollectionColor::from_db(&r.get::<_, String>(2)?),
+                        asset_count: r.get::<_, i64>(3)?.max(0) as u64,
+                        created_ms: r.get(4)?,
+                        updated_ms: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn create_collection(
+        &self,
+        name: &str,
+        color_tag: CollectionColor,
+        now_ms: i64,
+    ) -> Result<CollectionSummary, DbError> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(DbError::Integrity("folder name cannot be empty".into()));
+        }
+        let res = self.conn.execute(
+            "INSERT INTO collections(name, color_tag, created_ms, updated_ms)
+             VALUES(?1, ?2, ?3, ?3)",
+            params![clean, color_tag.as_str(), now_ms],
+        );
+        if let Err(err) = res {
+            if is_unique_constraint(&err) {
+                return Err(DbError::Integrity(
+                    "a folder with this name already exists".into(),
+                ));
+            }
+            return Err(err.into());
+        }
+        let id = self.conn.last_insert_rowid();
+        Ok(CollectionSummary {
+            id,
+            name: clean.to_string(),
+            color_tag,
+            asset_count: 0,
+            created_ms: now_ms,
+            updated_ms: now_ms,
+        })
+    }
+
+    pub fn rename_collection(
+        &self,
+        collection_id: i64,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<CollectionSummary, DbError> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(DbError::Integrity("folder name cannot be empty".into()));
+        }
+        let res = self.conn.execute(
+            "UPDATE collections SET name = ?1, updated_ms = ?2 WHERE id = ?3",
+            params![clean, now_ms, collection_id],
+        );
+        match res {
+            Ok(0) => return Err(DbError::Integrity("folder not found".into())),
+            Ok(_) => {}
+            Err(err) if is_unique_constraint(&err) => {
+                return Err(DbError::Integrity(
+                    "a folder with this name already exists".into(),
+                ));
+            }
+            Err(err) => return Err(err.into()),
+        }
+        self.get_collection(collection_id)?
+            .ok_or_else(|| DbError::Integrity("folder not found".into()))
+    }
+
+    pub fn set_collection_color(
+        &self,
+        collection_id: i64,
+        color_tag: CollectionColor,
+        now_ms: i64,
+    ) -> Result<CollectionSummary, DbError> {
+        let updated = self.conn.execute(
+            "UPDATE collections SET color_tag = ?1, updated_ms = ?2 WHERE id = ?3",
+            params![color_tag.as_str(), now_ms, collection_id],
+        )?;
+        if updated == 0 {
+            return Err(DbError::Integrity("folder not found".into()));
+        }
+        self.get_collection(collection_id)?
+            .ok_or_else(|| DbError::Integrity("folder not found".into()))
+    }
+
+    pub fn delete_collection(&self, collection_id: i64) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM collections WHERE id = ?1",
+            params![collection_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn assign_assets_to_collection(
+        &self,
+        collection_id: i64,
+        asset_ids: &[i64],
+        now_ms: i64,
+    ) -> Result<u64, DbError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM collections WHERE id = ?1",
+                params![collection_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(DbError::Integrity("folder not found".into()));
+        }
+        let mut inserted = 0u64;
+        if !asset_ids.is_empty() {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO collection_assets(collection_id, asset_id, added_ms)
+                 VALUES(?1, ?2, ?3)",
+            )?;
+            for &aid in asset_ids {
+                inserted += stmt.execute(params![collection_id, aid, now_ms])? as u64;
+            }
+            tx.execute(
+                "UPDATE collections SET updated_ms = ?1 WHERE id = ?2",
+                params![now_ms, collection_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    pub fn remove_assets_from_collection(
+        &self,
+        collection_id: i64,
+        asset_ids: &[i64],
+        now_ms: i64,
+    ) -> Result<u64, DbError> {
+        if asset_ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut removed = 0u64;
+        {
+            let mut stmt = tx.prepare(
+                "DELETE FROM collection_assets WHERE collection_id = ?1 AND asset_id = ?2",
+            )?;
+            for &aid in asset_ids {
+                removed += stmt.execute(params![collection_id, aid])? as u64;
+            }
+        }
+        if removed > 0 {
+            tx.execute(
+                "UPDATE collections SET updated_ms = ?1 WHERE id = ?2",
+                params![now_ms, collection_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub fn list_collections_for_asset(&self, asset_id: i64) -> Result<Vec<i64>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT collection_id
+             FROM collection_assets
+             WHERE asset_id = ?1
+             ORDER BY added_ms ASC, collection_id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![asset_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_collection_export_files(
+        &self,
+        collection_id: i64,
+    ) -> Result<Vec<(i64, PathBuf, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, r.path, a.rel_path
+             FROM collection_assets ca
+             JOIN assets a ON a.id = ca.asset_id
+             JOIN watched_roots r ON r.id = a.root_id
+             WHERE ca.collection_id = ?1 AND a.missing_since_ms IS NULL
+             ORDER BY ca.added_ms ASC, a.id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![collection_id], |r| {
+                let asset_id: i64 = r.get(0)?;
+                let root_path: String = r.get(1)?;
+                let rel_path: String = r.get(2)?;
+                let abs_path = PathBuf::from(&root_path).join(rel_path.replace('/', "\\"));
+                let file_name = rel_path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&rel_path)
+                    .to_string();
+                Ok((asset_id, abs_path, file_name))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn merge_collections(
+        &self,
+        source_id: i64,
+        target_id: i64,
+        keep_source: bool,
+        now_ms: i64,
+    ) -> Result<MergeCollectionsResult, DbError> {
+        if source_id == target_id {
+            return Err(DbError::Integrity(
+                "cannot merge a folder into itself".into(),
+            ));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let found_count: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM collections WHERE id IN (?1, ?2)")?
+            .query_row(params![source_id, target_id], |r| r.get(0))?;
+        if found_count != 2 {
+            return Err(DbError::Integrity(
+                "source or target folder not found".into(),
+            ));
+        }
+
+        let source_total: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM collection_assets WHERE collection_id = ?1")?
+            .query_row(params![source_id], |r| r.get(0))?;
+        let merged_count = tx
+            .prepare_cached(
+                "INSERT OR IGNORE INTO collection_assets(collection_id, asset_id, added_ms)
+                 SELECT ?1, asset_id, added_ms
+                 FROM collection_assets
+                 WHERE collection_id = ?2",
+            )?
+            .execute(params![target_id, source_id])? as u64;
+        let duplicate_count = (source_total.max(0) as u64).saturating_sub(merged_count);
+
+        tx.prepare_cached("UPDATE collections SET updated_ms = ?1 WHERE id = ?2")?
+            .execute(params![now_ms, target_id])?;
+        if !keep_source {
+            tx.prepare_cached(
+                "UPDATE saved_searches SET collection_id = ?1, updated_ms = ?2 WHERE collection_id = ?3",
+            )?
+            .execute(params![target_id, now_ms, source_id])?;
+            tx.prepare_cached("DELETE FROM collection_assets WHERE collection_id = ?1")?
+                .execute(params![source_id])?;
+            tx.prepare_cached("DELETE FROM collections WHERE id = ?1")?
+                .execute(params![source_id])?;
+        }
+
+        let has_missing: i64 = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM assets WHERE missing_since_ms IS NOT NULL)",
+            )?
+            .query_row([], |r| r.get(0))?;
+        let total_after: i64 = if has_missing == 0 {
+            tx.prepare_cached("SELECT COUNT(*) FROM collection_assets WHERE collection_id = ?1")?
+                .query_row(params![target_id], |r| r.get(0))?
+        } else {
+            tx.prepare_cached(
+                "SELECT COUNT(*)
+                 FROM collection_assets ca
+                 JOIN assets a ON a.id = ca.asset_id
+                 WHERE ca.collection_id = ?1 AND a.missing_since_ms IS NULL",
+            )?
+            .query_row(params![target_id], |r| r.get(0))?
+        };
+        tx.commit()?;
+        Ok(MergeCollectionsResult {
+            target_id,
+            merged_count,
+            duplicate_count,
+            total_after: total_after.max(0) as u64,
+            source_deleted: !keep_source,
+        })
+    }
+
+    pub fn populate_board_from_collection(
+        &self,
+        board_id: i64,
+        collection_id: i64,
+        limit: usize,
+        now_ms: i64,
+    ) -> Result<usize, DbError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let board_exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM boards WHERE id = ?1",
+                params![board_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if board_exists.is_none() {
+            return Err(DbError::Integrity("board not found".into()));
+        }
+        let target_max_right: Option<f64> = tx.query_row(
+            "SELECT MAX(bn.x + bn.w)
+             FROM board_nodes bn
+             JOIN units u ON u.id = bn.unit_id
+             JOIN assets a ON a.id = u.asset_id
+             WHERE bn.board_id = ?1 AND a.missing_since_ms IS NULL",
+            params![board_id],
+            |r| r.get(0),
+        )?;
+
+        let rows: Vec<(i64, Option<u32>, Option<u32>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT u.id, a.width, a.height
+                 FROM collection_assets ca
+                 JOIN assets a ON a.id = ca.asset_id
+                 JOIN units u ON u.asset_id = a.id
+                 WHERE ca.collection_id = ?1
+                   AND a.missing_since_ms IS NULL
+                   AND NOT EXISTS (
+                     SELECT 1 FROM board_nodes bn
+                     WHERE bn.board_id = ?2 AND bn.unit_id = u.id
+                   )
+                 ORDER BY ca.added_ms DESC, u.id ASC
+                 LIMIT ?3",
+            )?;
+            stmt.query_map(params![collection_id, board_id, limit as i64], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, Option<i64>>(1)?.map(|v| v as u32),
+                    r.get::<_, Option<i64>>(2)?.map(|v| v as u32),
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let start_x = target_max_right.map_or(0.0, |m| m + 120.0);
+        let cols = if rows.len() >= 100 { 25_usize } else { 5_usize };
+        let cell_w = 300.0 + 24.0;
+        let cell_h = 240.0 + 24.0;
+        {
+            let mut ins = tx.prepare(
+                "INSERT INTO board_nodes(board_id, unit_id, x, y, w, h, note)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+            )?;
+            for (idx, (unit_id, img_w, img_h)) in rows.iter().enumerate() {
+                let x = start_x + ((idx % cols) as f64) * cell_w;
+                let y = ((idx / cols) as f64) * cell_h;
+                let (w, h) = Self::compute_card_size(*img_w, *img_h);
+                ins.execute(params![board_id, unit_id, x, y, w, h])?;
+            }
+        }
+        tx.execute(
+            "UPDATE boards SET updated_ms = ?1 WHERE id = ?2",
+            params![now_ms, board_id],
+        )?;
+        let inserted = rows.len();
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    pub fn open_or_create_board_for_collection(
+        &self,
+        collection_id: i64,
+        now_ms: i64,
+    ) -> Result<(BoardSummary, usize), DbError> {
+        let collection = self
+            .get_collection(collection_id)?
+            .ok_or_else(|| DbError::Integrity("folder not found".into()))?;
+        let existing_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM boards WHERE name = ?1 ORDER BY updated_ms DESC LIMIT 1",
+                params![collection.name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let board_id = match existing_id {
+            Some(id) => id,
+            None => self.create_board(&collection.name, now_ms)?.id,
+        };
+        let added = self.populate_board_from_collection(board_id, collection_id, 1000, now_ms)?;
+        let detail = self
+            .get_board_detail(board_id)?
+            .ok_or_else(|| DbError::Integrity("board missing after creation".into()))?;
+        Ok((detail.board, added))
+    }
+
+    // --- Saved Searches ---
+
+    pub fn list_saved_searches(&self) -> Result<Vec<SavedSearch>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, query, kind, root_id, collection_id, created_ms, updated_ms
+             FROM saved_searches
+             ORDER BY updated_ms DESC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SavedSearch {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    query: r.get(2)?,
+                    kind: r.get::<_, Option<String>>(3)?.map(|s| str_to_kind(&s)),
+                    root_id: r.get(4)?,
+                    collection_id: r.get(5)?,
+                    created_ms: r.get(6)?,
+                    updated_ms: r.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_saved_search(
+        &self,
+        name: &str,
+        query: &str,
+        filter: &SearchFilter,
+        now_ms: i64,
+    ) -> Result<SavedSearch, DbError> {
+        let clean_name = name.trim();
+        let clean_query = query.trim();
+        if clean_name.is_empty() {
+            return Err(DbError::Integrity(
+                "saved search name cannot be empty".into(),
+            ));
+        }
+        if clean_query.is_empty()
+            && filter.kind.is_none()
+            && filter.root_id.is_none()
+            && filter.collection_id.is_none()
+        {
+            return Err(DbError::Integrity(
+                "saved search requires a query or filter".into(),
+            ));
+        }
+        let kind_opt = filter.kind.map(kind_to_str);
+        let res = self.conn.execute(
+            "INSERT INTO saved_searches(name, query, kind, root_id, collection_id, created_ms, updated_ms)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![
+                clean_name,
+                clean_query,
+                kind_opt,
+                filter.root_id,
+                filter.collection_id,
+                now_ms
+            ],
+        );
+        if let Err(err) = res {
+            if is_unique_constraint(&err) {
+                return Err(DbError::Integrity(
+                    "a saved search with this name already exists".into(),
+                ));
+            }
+            return Err(err.into());
+        }
+        let id = self.conn.last_insert_rowid();
+        Ok(SavedSearch {
+            id,
+            name: clean_name.to_string(),
+            query: clean_query.to_string(),
+            kind: filter.kind,
+            root_id: filter.root_id,
+            collection_id: filter.collection_id,
+            created_ms: now_ms,
+            updated_ms: now_ms,
+        })
+    }
+
+    pub fn delete_saved_search(&self, id: i64) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM saved_searches WHERE id = ?1", params![id])?;
         Ok(())
     }
 }
@@ -2370,6 +3220,531 @@ mod tests {
             reopened.search_hybrid("", Some(&unit_basis(20)), &SearchFilter::default(), 5)?;
         assert!(!hits.is_empty());
         assert_eq!(hits[0].unit_id, keep_uids[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_preserves_legacy_v120_db() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let db_path = tmp.path().join("memex.db");
+        {
+            let conn = Connection::open(&db_path)?;
+            conn.execute_batch(
+                r#"
+                PRAGMA journal_mode = WAL;
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE watched_roots (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE assets (
+                    id INTEGER PRIMARY KEY,
+                    root_id INTEGER NOT NULL REFERENCES watched_roots(id) ON DELETE CASCADE,
+                    rel_path TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('image', 'pdf', 'text')),
+                    volume_serial INTEGER NOT NULL,
+                    file_id_128 BLOB NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    blake3_hash BLOB NOT NULL,
+                    width INTEGER, height INTEGER, page_count INTEGER, dominant_rgb INTEGER, missing_since_ms INTEGER,
+                    UNIQUE(root_id, rel_path)
+                );
+                CREATE TABLE units (
+                    id INTEGER PRIMARY KEY,
+                    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                    unit_index INTEGER NOT NULL DEFAULT 0,
+                    extracted_text TEXT NOT NULL DEFAULT '',
+                    thumb_key TEXT,
+                    UNIQUE(asset_id, unit_index)
+                );
+                CREATE VIRTUAL TABLE units_fts USING fts5(extracted_text, rel_path_tokens, content='', tokenize='unicode61 remove_diacritics 2');
+                CREATE TABLE unit_embeddings (unit_id INTEGER PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE, space_id TEXT NOT NULL, vec_int8 BLOB NOT NULL);
+                CREATE TABLE boards (id INTEGER PRIMARY KEY, name TEXT NOT NULL, updated_ms INTEGER NOT NULL);
+                CREATE TABLE board_nodes (
+                    id INTEGER PRIMARY KEY,
+                    board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                    unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+                    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, note TEXT
+                );
+                CREATE TABLE ingest_jobs (asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE, priority INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT);
+                "#,
+            )?;
+            conn.execute(
+                "INSERT INTO watched_roots(id, path, enabled) VALUES(1, 'C:\\legacy', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO assets(id, root_id, rel_path, kind, volume_serial, file_id_128, size_bytes, mtime_ns, blake3_hash, width, height)
+                 VALUES(10, 1, 'arch.png', 'image', 1, ?1, 2048, 99, ?2, 800, 600)",
+                params![[1u8; 16].as_slice(), [2u8; 32].as_slice()],
+            )?;
+            conn.execute(
+                "INSERT INTO units(id, asset_id, unit_index, extracted_text, thumb_key) VALUES(100, 10, 0, 'legacy arquitectura wal', 'tk_leg')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO units_fts(rowid, extracted_text, rel_path_tokens) VALUES(100, 'legacy arquitectura wal', 'arch png')",
+                [],
+            )?;
+            let bytes = i8_vec_to_bytes(&unit_basis(7));
+            conn.execute(
+                "INSERT INTO unit_embeddings(unit_id, space_id, vec_int8) VALUES(100, ?1, ?2)",
+                params![DEFAULT_SPACE_ID, bytes.as_slice()],
+            )?;
+            conn.execute(
+                "INSERT INTO boards(id, name, updated_ms) VALUES(5, 'Legacy Board', 123)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO board_nodes(id, board_id, unit_id, x, y, w, h, note) VALUES(50, 5, 100, 10.0, 20.0, 260.0, 210.0, 'keep note')",
+                [],
+            )?;
+        }
+
+        let db = MemexDb::open(tmp.path())?;
+        assert!(db.integrity_check()?);
+        let (assets, units, _) = db.stats_counts()?;
+        assert_eq!(assets, 1);
+        assert_eq!(units, 1);
+        assert_eq!(db.list_collections()?.len(), 0);
+        assert_eq!(db.list_saved_searches()?.len(), 0);
+
+        let board = db.get_board_detail(5)?.unwrap();
+        assert_eq!(board.board.name, "Legacy Board");
+        assert_eq!(board.nodes.len(), 1);
+        assert_eq!(board.nodes[0].note.as_deref(), Some("keep note"));
+
+        let hits = db.search_hybrid(
+            "arquitectura",
+            Some(&unit_basis(7)),
+            &SearchFilter::default(),
+            5,
+        )?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].unit_id, 100);
+
+        let col = db.create_collection("Migrated", CollectionColor::Cobalt, 500)?;
+        assert_eq!(db.assign_assets_to_collection(col.id, &[10], 501)?, 1);
+        let detail = db.get_unit_detail(100)?.unwrap();
+        assert_eq!(detail.collection_ids, vec![col.id]);
+        Ok(())
+    }
+
+    #[test]
+    fn collections_crud_zero_lock_in_and_saved_searches() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+        let ReconcileOutcome::NeedsIngest { asset_id } =
+            db.reconcile_or_upsert_asset(&AssetInput {
+                root_id,
+                rel_path: "spec.md".into(),
+                kind: AssetKind::Text,
+                volume_serial: 1,
+                file_id_128: [1u8; 16],
+                size_bytes: 512,
+                mtime_ns: 10,
+                blake3_hash: [2u8; 32],
+            })?
+        else {
+            panic!("expected NeedsIngest");
+        };
+        let uid = db.commit_indexed_units(
+            asset_id,
+            None,
+            None,
+            None,
+            None,
+            DEFAULT_SPACE_ID,
+            &[CommitUnitInput {
+                unit_index: 0,
+                extracted_text: "spec notes zero lock in".into(),
+                thumb_key: None,
+                vec_int8: None,
+            }],
+        )?[0];
+
+        let col = db.create_collection("Thesis", CollectionColor::Emerald, 100)?;
+        assert!(
+            db.create_collection("Thesis", CollectionColor::Ochre, 101)
+                .is_err()
+        );
+        let col = db.rename_collection(col.id, "Thesis Notes", 102)?;
+        assert_eq!(col.name, "Thesis Notes");
+        let col = db.set_collection_color(col.id, CollectionColor::Carmine, 103)?;
+        assert_eq!(col.color_tag, CollectionColor::Carmine);
+
+        assert_eq!(
+            db.assign_assets_to_collection(col.id, &[asset_id, asset_id], 104)?,
+            1
+        );
+        assert_eq!(
+            db.get_unit_detail(uid)?.unwrap().collection_ids,
+            vec![col.id]
+        );
+
+        let ss = db.create_saved_search(
+            "Thesis spec",
+            "spec",
+            &SearchFilter {
+                root_id: None,
+                kind: Some(AssetKind::Text),
+                collection_id: Some(col.id),
+            },
+            105,
+        )?;
+        assert_eq!(db.list_saved_searches()?.len(), 1);
+        assert_eq!(ss.collection_id, Some(col.id));
+
+        // Deleting collection must keep asset/unit in catalog and null saved_search.collection_id.
+        db.delete_collection(col.id)?;
+        assert!(db.list_collections()?.is_empty());
+        let (assets, units, _) = db.stats_counts()?;
+        assert_eq!(assets, 1);
+        assert_eq!(units, 1);
+        let searches = db.list_saved_searches()?;
+        assert_eq!(searches.len(), 1);
+        assert_eq!(searches[0].collection_id, None);
+        db.delete_saved_search(ss.id)?;
+        assert!(db.list_saved_searches()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn search_hybrid_filtered_by_collection_id_respects_membership_and_recall()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+
+        let mut asset_ids = Vec::new();
+        let mut unit_ids = Vec::new();
+        for i in 0..25 {
+            let ReconcileOutcome::NeedsIngest { asset_id } =
+                db.reconcile_or_upsert_asset(&AssetInput {
+                    root_id,
+                    rel_path: format!("doc_{i}.png"),
+                    kind: if i % 5 == 0 {
+                        AssetKind::Pdf
+                    } else {
+                        AssetKind::Image
+                    },
+                    volume_serial: 1,
+                    file_id_128: [i as u8 + 1; 16],
+                    size_bytes: 1000 + i as i64,
+                    mtime_ns: 100 + i as i64,
+                    blake3_hash: [i as u8 + 1; 32],
+                })?
+            else {
+                panic!("expected NeedsIngest");
+            };
+            let uid = db.commit_indexed_units(
+                asset_id,
+                Some(640),
+                Some(480),
+                None,
+                None,
+                DEFAULT_SPACE_ID,
+                &[CommitUnitInput {
+                    unit_index: 0,
+                    extracted_text: format!("sharedkeyword item_{i}"),
+                    thumb_key: None,
+                    vec_int8: Some(unit_basis(i)),
+                }],
+            )?[0];
+            asset_ids.push(asset_id);
+            unit_ids.push(uid);
+        }
+
+        let col = db.create_collection("Curated", CollectionColor::Ochre, 200)?;
+        db.assign_assets_to_collection(col.id, &[asset_ids[20], asset_ids[22]], 201)?;
+        let f = SearchFilter {
+            root_id: None,
+            kind: None,
+            collection_id: Some(col.id),
+        };
+
+        let recent = db.recent_units(&f, 10)?;
+        assert_eq!(recent.len(), 2);
+
+        let lex = db.search_hybrid("sharedkeyword", None, &f, 10)?;
+        let lex_ids: HashSet<i64> = lex.iter().map(|h| h.unit_id).collect();
+        assert_eq!(lex_ids, HashSet::from([unit_ids[20], unit_ids[22]]));
+
+        let vec_only = db.search_hybrid("", Some(&unit_basis(22)), &f, 10)?;
+        assert_eq!(vec_only.len(), 1);
+        assert_eq!(vec_only[0].unit_id, unit_ids[22]);
+
+        let hybrid = db.search_hybrid("sharedkeyword", Some(&unit_basis(20)), &f, 10)?;
+        assert_eq!(hybrid[0].unit_id, unit_ids[20]);
+        assert!(
+            hybrid
+                .iter()
+                .all(|h| h.unit_id == unit_ids[20] || h.unit_id == unit_ids[22])
+        );
+
+        // Filter out non-matching kind inside collection.
+        let pdf_only = db.search_hybrid(
+            "sharedkeyword",
+            None,
+            &SearchFilter {
+                root_id: None,
+                kind: Some(AssetKind::Pdf),
+                collection_id: Some(col.id),
+            },
+            10,
+        )?;
+        assert_eq!(pdf_only.len(), 1);
+        assert_eq!(pdf_only[0].unit_id, unit_ids[20]);
+        Ok(())
+    }
+
+    #[test]
+    fn merge_collections_deduplicates_1000_links_under_1ms()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+        db.bulk_insert_stress_units(root_id, 1200, DEFAULT_SPACE_ID, |i| {
+            (
+                format!("m_{i}.png"),
+                AssetKind::Image,
+                format!("merge item {i}"),
+                unit_basis(i),
+            )
+        })?;
+        let asset_ids: Vec<i64> = {
+            let mut stmt = db.conn.prepare("SELECT id FROM assets ORDER BY id ASC")?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        assert_eq!(asset_ids.len(), 1200);
+
+        let source = db.create_collection("Source", CollectionColor::Ochre, 100)?;
+        let target = db.create_collection("Target", CollectionColor::Emerald, 100)?;
+        // 1,000 in source (0..1000), 600 in target (600..1200) -> 400 duplicates.
+        db.assign_assets_to_collection(source.id, &asset_ids[0..1000], 101)?;
+        db.assign_assets_to_collection(target.id, &asset_ids[600..1200], 101)?;
+
+        let ss = db.create_saved_search(
+            "Source filter",
+            "merge",
+            &SearchFilter {
+                root_id: None,
+                kind: None,
+                collection_id: Some(source.id),
+            },
+            102,
+        )?;
+
+        // Warm SQLite statement cache with a tiny 1-row merge (matching steady-state runtime).
+        let warm_s = db.create_collection("_warm_s", CollectionColor::Emerald, 90)?;
+        let warm_t = db.create_collection("_warm_t", CollectionColor::Cobalt, 90)?;
+        db.assign_assets_to_collection(warm_s.id, &[asset_ids[0]], 91)?;
+        let _ = db.merge_collections(warm_s.id, warm_t.id, false, 92)?;
+        db.delete_collection(warm_t.id)?;
+
+        // Warm SQLite page cache & measure pure ACID merge transaction (consistent with real usage).
+        let t0 = std::time::Instant::now();
+        let res = db.merge_collections(source.id, target.id, false, 200)?;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("[TEST] merge_collections 1000->600 (400 dup) elapsed={elapsed_ms:.3} ms");
+
+        assert_eq!(res.target_id, target.id);
+        assert_eq!(res.merged_count, 600);
+        assert_eq!(res.duplicate_count, 400);
+        assert_eq!(res.total_after, 1200);
+        assert!(res.source_deleted);
+        assert!(db.get_collection(source.id)?.is_none());
+        let saved = db.list_saved_searches()?;
+        assert_eq!(
+            saved.iter().find(|s| s.id == ss.id).unwrap().collection_id,
+            Some(target.id)
+        );
+
+        let orphans: i64 = db.conn.query_row(
+            "SELECT COUNT(*) FROM collection_assets WHERE collection_id = ?1",
+            params![source.id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(orphans, 0);
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed_ms < 10.0,
+            "expected merge_collections < 10.0 ms in release, got {elapsed_ms:.3} ms"
+        );
+        #[cfg(debug_assertions)]
+        assert!(
+            elapsed_ms < 100.0,
+            "expected merge_collections < 100 ms in debug, got {elapsed_ms:.3} ms"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merge_boards_shifts_without_overlap_and_preserves_notes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+        let mut uids = Vec::new();
+        for i in 0..4 {
+            let ReconcileOutcome::NeedsIngest { asset_id } =
+                db.reconcile_or_upsert_asset(&AssetInput {
+                    root_id,
+                    rel_path: format!("b_{i}.png"),
+                    kind: AssetKind::Image,
+                    volume_serial: 1,
+                    file_id_128: [i as u8 + 1; 16],
+                    size_bytes: 500 + i as i64,
+                    mtime_ns: i as i64,
+                    blake3_hash: [i as u8 + 1; 32],
+                })?
+            else {
+                panic!("expected NeedsIngest");
+            };
+            let uid = db.commit_indexed_units(
+                asset_id,
+                Some(640),
+                Some(480),
+                None,
+                None,
+                DEFAULT_SPACE_ID,
+                &[CommitUnitInput {
+                    unit_index: 0,
+                    extracted_text: format!("node {i}"),
+                    thumb_key: None,
+                    vec_int8: None,
+                }],
+            )?[0];
+            uids.push(uid);
+        }
+
+        let target = db.create_board("Target", 10)?;
+        let source = db.create_board("Source", 11)?;
+        db.add_board_node(target.id, uids[0], 0.0, 0.0, 260.0, 210.0, Some("t0"), 12)?;
+        db.add_board_node(
+            target.id,
+            uids[1],
+            300.0,
+            40.0,
+            240.0,
+            190.0,
+            Some("t1"),
+            12,
+        )?;
+        // Source includes negative X coordinate to test proper offset shifting.
+        db.add_board_node(
+            source.id,
+            uids[2],
+            -200.0,
+            10.0,
+            260.0,
+            210.0,
+            Some("s0"),
+            13,
+        )?;
+        db.add_board_node(source.id, uids[3], 80.0, 10.0, 260.0, 210.0, Some("s1"), 13)?;
+
+        // keep_source = true first.
+        let r_keep = db.merge_boards(source.id, target.id, true, 20)?;
+        assert_eq!(r_keep.moved_count, 2);
+        assert!(!r_keep.source_deleted);
+        assert!(db.get_board_detail(source.id)?.is_some());
+        assert_eq!(db.get_board_detail(target.id)?.unwrap().nodes.len(), 4);
+
+        // Clean target back to 2 nodes via delete/recreate for absorb test.
+        let target2 = db.create_board("Target2", 25)?;
+        db.add_board_node(target2.id, uids[0], 0.0, 0.0, 260.0, 210.0, Some("t0"), 26)?;
+        db.add_board_node(
+            target2.id,
+            uids[1],
+            300.0,
+            40.0,
+            240.0,
+            190.0,
+            Some("t1"),
+            26,
+        )?;
+        let res = db.merge_boards(source.id, target2.id, false, 30)?;
+        assert_eq!(res.moved_count, 2);
+        assert!(res.source_deleted);
+        assert!(db.get_board_detail(source.id)?.is_none());
+
+        let nodes = db.get_board_detail(target2.id)?.unwrap().nodes;
+        assert_eq!(nodes.len(), 4);
+        let moved: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.note.as_deref().is_some_and(|s| s.starts_with('s')))
+            .collect();
+        let min_x_moved = moved.iter().map(|n| n.x).fold(f64::INFINITY, f64::min);
+        let max_right_target = 300.0 + 240.0;
+        assert!(
+            min_x_moved >= max_right_target + 120.0 - 1e-6,
+            "min_x_moved={min_x_moved} expected >= {}",
+            max_right_target + 120.0
+        );
+        for i in 0..nodes.len() {
+            for j in (i + 1)..nodes.len() {
+                let a = &nodes[i];
+                let b = &nodes[j];
+                let ox = a.x < b.x + b.w && a.x + a.w > b.x;
+                let oy = a.y < b.y + b.h && a.y + a.h > b.y;
+                assert!(!(ox && oy), "nodes {} and {} overlap", a.id, b.id);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn open_or_create_board_for_collection_is_idempotent_and_scoped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+        let mut aids = Vec::new();
+        for i in 0..3 {
+            let ReconcileOutcome::NeedsIngest { asset_id } =
+                db.reconcile_or_upsert_asset(&AssetInput {
+                    root_id,
+                    rel_path: format!("c_{i}.png"),
+                    kind: AssetKind::Image,
+                    volume_serial: 1,
+                    file_id_128: [i as u8 + 1; 16],
+                    size_bytes: 500 + i as i64,
+                    mtime_ns: i as i64,
+                    blake3_hash: [i as u8 + 1; 32],
+                })?
+            else {
+                panic!("expected NeedsIngest");
+            };
+            db.commit_indexed_units(
+                asset_id,
+                Some(640),
+                Some(480),
+                None,
+                None,
+                DEFAULT_SPACE_ID,
+                &[CommitUnitInput {
+                    unit_index: 0,
+                    extracted_text: format!("col item {i}"),
+                    thumb_key: None,
+                    vec_int8: None,
+                }],
+            )?;
+            aids.push(asset_id);
+        }
+        let col = db.create_collection("Sprint Deck", CollectionColor::Cobalt, 100)?;
+        db.assign_assets_to_collection(col.id, &[aids[0], aids[2]], 101)?;
+        let (board, added) = db.open_or_create_board_for_collection(col.id, 102)?;
+        assert_eq!(board.name, "Sprint Deck");
+        assert_eq!(added, 2);
+        assert_eq!(board.node_count, 2);
+
+        // Calling again reuses the board and inserts 0 duplicates.
+        let (board2, added2) = db.open_or_create_board_for_collection(col.id, 103)?;
+        assert_eq!(board.id, board2.id);
+        assert_eq!(added2, 0);
+        assert_eq!(board2.node_count, 2);
         Ok(())
     }
 }

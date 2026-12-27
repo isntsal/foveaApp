@@ -132,10 +132,42 @@ pub struct BenchmarkReport {
     pub gate1_decision: Gate1Decision,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionColor {
+    #[default]
+    Emerald,
+    Cobalt,
+    Ochre,
+    Carmine,
+}
+
+impl CollectionColor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Emerald => "emerald",
+            Self::Cobalt => "cobalt",
+            Self::Ochre => "ochre",
+            Self::Carmine => "carmine",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "cobalt" => Self::Cobalt,
+            "ochre" => Self::Ochre,
+            "carmine" => Self::Carmine,
+            _ => Self::Emerald,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 pub struct SearchFilter {
     pub root_id: Option<i64>,
     pub kind: Option<AssetKind>,
+    #[serde(default)]
+    pub collection_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -289,6 +321,8 @@ pub struct UnitDetail {
     pub thumb_key: Option<String>,
     pub dominant_rgb: Option<u32>,
     pub extracted_text: String,
+    #[serde(default)]
+    pub collection_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -339,6 +373,68 @@ pub struct BoardNodeLayoutUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct BoardUpdatedPayload {
     pub board_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct CollectionSummary {
+    pub id: i64,
+    pub name: String,
+    pub color_tag: CollectionColor,
+    pub asset_count: u64,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct MergeCollectionsResult {
+    pub target_id: i64,
+    pub merged_count: u64,
+    pub duplicate_count: u64,
+    pub total_after: u64,
+    pub source_deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct MergeBoardsResult {
+    pub target_board_id: i64,
+    pub moved_count: u64,
+    pub offset_x: f64,
+    pub source_deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct ExportCollectionResult {
+    pub destination_dir: String,
+    pub copied_count: u32,
+    pub skipped_missing: u32,
+    pub renamed_collisions: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct TransferToCollectionResult {
+    pub collection_id: i64,
+    pub assigned_count: u32,
+    pub files_queued: u32,
+    pub files_already_indexed: u32,
+    pub folders_added: u32,
+    pub unsupported_skipped: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct SavedSearch {
+    pub id: i64,
+    pub name: String,
+    pub query: String,
+    pub kind: Option<AssetKind>,
+    pub root_id: Option<i64>,
+    pub collection_id: Option<i64>,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct CollectionsUpdatedPayload {
+    pub collection_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -426,4 +522,8 @@ pub struct Gate2Report {
     pub worker_peak_private_mb: f64,
     pub cli_idle_private_mb: f64,
     pub cli_idle_working_set_mb: f64,
+    #[serde(default)]
+    pub collection_hybrid_latency_ms: Option<LatencyStatsMs>,
+    #[serde(default)]
+    pub collection_merge_1k_ms: Option<f64>,
 }
