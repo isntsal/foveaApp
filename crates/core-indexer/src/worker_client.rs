@@ -1,5 +1,20 @@
 use crate::IndexerError;
-use memex_types::{WorkerRequest, WorkerResponse};
+use memex_types::{
+    WORKER_FRAME_PREFIX, WorkerRequest, WorkerRequestEnvelope, WorkerResponse,
+    WorkerResponseEnvelope,
+};
+
+const MAX_SPURIOUS_LINES: usize = 256;
+
+/// Parses a single stdout line from `memex-worker`. Returns `None` for spurious
+/// C/C++ runtime notices (e.g. ONNX Runtime / DirectML) lacking the frame prefix.
+pub fn parse_framed_response(
+    line: &str,
+) -> Option<Result<WorkerResponseEnvelope, serde_json::Error>> {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    let payload = trimmed.strip_prefix(WORKER_FRAME_PREFIX)?;
+    Some(serde_json::from_str::<WorkerResponseEnvelope>(payload))
+}
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -75,6 +90,7 @@ fn read_child_private_mb(_child: &Child) -> f64 {
 pub struct WorkerClient {
     config: WorkerConfig,
     running: Option<RunningWorker>,
+    next_req_id: u64,
     peak_private_mb: f64,
     pub calls_count: usize,
 }
@@ -84,6 +100,7 @@ impl WorkerClient {
         Self {
             config,
             running: None,
+            next_req_id: 1,
             peak_private_mb: 0.0,
             calls_count: 0,
         }
@@ -102,7 +119,8 @@ impl WorkerClient {
 
     /// Replace worker configuration (e.g. immediately after first-run model download)
     /// and restart on next call so updated model paths take effect without restarting Fovea.
-    pub fn update_config(&mut self, config: WorkerConfig) {
+    /// Returns `true` when model paths changed.
+    pub fn update_config(&mut self, config: WorkerConfig) -> bool {
         let changed = self.config.text_model != config.text_model
             || self.config.tokenizer != config.tokenizer
             || self.config.vision_model != config.vision_model
@@ -110,6 +128,18 @@ impl WorkerClient {
         self.config = config;
         if changed {
             self.shutdown();
+        }
+        changed
+    }
+
+    fn abort_worker(&mut self) {
+        if let Some(mut w) = self.running.take() {
+            let mem = read_child_private_mb(&w.child);
+            if mem > self.peak_private_mb {
+                self.peak_private_mb = mem;
+            }
+            let _ = w.child.kill();
+            let _ = w.child.wait();
         }
     }
 
@@ -177,38 +207,90 @@ impl WorkerClient {
 
     pub fn send(&mut self, req: &WorkerRequest) -> Result<WorkerResponse, IndexerError> {
         self.calls_count += 1;
-        let line = serde_json::to_string(req)
+        let req_id = self.next_req_id;
+        self.next_req_id = self.next_req_id.wrapping_add(1).max(1);
+
+        let envelope = WorkerRequestEnvelope {
+            req_id,
+            payload: req.clone(),
+        };
+        let line = serde_json::to_string(&envelope)
             .map_err(|e| IndexerError::Worker(format!("serialize request failed: {e}")))?;
 
-        let w = self.ensure_running()?;
-        writeln!(w.stdin, "{line}")
-            .map_err(|e| IndexerError::Worker(format!("write stdin failed: {e}")))?;
-        w.stdin
-            .flush()
-            .map_err(|e| IndexerError::Worker(format!("flush stdin failed: {e}")))?;
+        let write_res = {
+            let w = self.ensure_running()?;
+            writeln!(w.stdin, "{line}")
+                .and_then(|()| w.stdin.flush())
+                .map_err(|e| IndexerError::Worker(format!("stdin IPC failed: {e}")))
+        };
+        if let Err(err) = write_res {
+            self.abort_worker();
+            return Err(err);
+        }
 
         let mut resp_line = String::new();
-        let n = w
-            .stdout
-            .read_line(&mut resp_line)
-            .map_err(|e| IndexerError::Worker(format!("read stdout failed: {e}")))?;
-        if n == 0 {
-            self.running = None;
-            return Err(IndexerError::Worker("worker exited unexpectedly".into()));
+        let mut env_opt: Option<WorkerResponseEnvelope> = None;
+        for _ in 0..MAX_SPURIOUS_LINES {
+            resp_line.clear();
+            let read_res = match self.running.as_mut() {
+                Some(w) => w.stdout.read_line(&mut resp_line),
+                None => {
+                    return Err(IndexerError::Worker("worker handle missing".into()));
+                }
+            };
+            let n = match read_res {
+                Ok(n) => n,
+                Err(e) => {
+                    self.abort_worker();
+                    return Err(IndexerError::Worker(format!("read stdout failed: {e}")));
+                }
+            };
+            if n == 0 {
+                self.abort_worker();
+                return Err(IndexerError::Worker("worker exited unexpectedly".into()));
+            }
+
+            if let Some(parsed) = parse_framed_response(&resp_line) {
+                match parsed {
+                    Ok(env) => {
+                        env_opt = Some(env);
+                        break;
+                    }
+                    Err(e) => {
+                        self.abort_worker();
+                        return Err(IndexerError::Worker(format!("invalid worker JSON: {e}")));
+                    }
+                }
+            }
         }
 
-        let mem = read_child_private_mb(&w.child);
-        w.last_activity = Instant::now();
-        if mem > self.peak_private_mb {
-            self.peak_private_mb = mem;
+        let Some(env) = env_opt else {
+            self.abort_worker();
+            return Err(IndexerError::Worker(
+                "worker exceeded spurious stdout limit without framed reply".into(),
+            ));
+        };
+
+        if let Some(w) = self.running.as_mut() {
+            let mem = read_child_private_mb(&w.child);
+            w.last_activity = Instant::now();
+            if mem > self.peak_private_mb {
+                self.peak_private_mb = mem;
+            }
         }
 
-        let resp: WorkerResponse = serde_json::from_str(resp_line.trim())
-            .map_err(|e| IndexerError::Worker(format!("invalid worker JSON: {e}")))?;
-        if let WorkerResponse::Error { message } = &resp {
+        if env.req_id != req_id {
+            self.abort_worker();
+            return Err(IndexerError::Worker(format!(
+                "worker protocol desync: expected req_id {req_id}, got {}",
+                env.req_id
+            )));
+        }
+
+        if let WorkerResponse::Error { message } = &env.payload {
             return Err(IndexerError::Worker(message.clone()));
         }
-        Ok(resp)
+        Ok(env.payload)
     }
 
     pub fn shutdown_if_idle(&mut self, ttl: Duration) {
@@ -227,7 +309,11 @@ impl WorkerClient {
             if mem > self.peak_private_mb {
                 self.peak_private_mb = mem;
             }
-            if let Ok(line) = serde_json::to_string(&WorkerRequest::Shutdown) {
+            let env = WorkerRequestEnvelope {
+                req_id: 0,
+                payload: WorkerRequest::Shutdown,
+            };
+            if let Ok(line) = serde_json::to_string(&env) {
                 let _ = writeln!(w.stdin, "{line}");
                 let _ = w.stdin.flush();
             }
@@ -239,5 +325,26 @@ impl WorkerClient {
 impl Drop for WorkerClient {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framed_parser_skips_spurious_stdout_and_decodes_envelope() {
+        assert!(parse_framed_response("[DirectML] warning: fallback node\n").is_none());
+        let env = WorkerResponseEnvelope {
+            req_id: 7,
+            payload: WorkerResponse::Ack,
+        };
+        let wire = format!("{WORKER_FRAME_PREFIX}{}\n", serde_json::to_string(&env).unwrap());
+        let parsed = parse_framed_response(&wire).unwrap().unwrap();
+        assert_eq!(parsed.req_id, 7);
+        assert!(matches!(parsed.payload, WorkerResponse::Ack));
+
+        let broken = format!("{WORKER_FRAME_PREFIX}{{not-json\n");
+        assert!(parse_framed_response(&broken).unwrap().is_err());
     }
 }

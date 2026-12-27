@@ -346,9 +346,17 @@ pub fn run() {
                         }
                     }
                 }
-                if let Ok(db) = boot_state.db.lock() {
+                let active_keys = boot_state.db.lock().ok().and_then(|db| {
                     let _ = db.purge_expired_tombstones(
                         commands::now_ms() - core_indexer::TOMBSTONE_WINDOW_MS,
+                    );
+                    db.list_active_thumb_keys().ok()
+                });
+                if let Some(keys) = active_keys {
+                    let _ = core_indexer::prune_orphan_thumbnails(
+                        &boot_state.cache_dir,
+                        &keys,
+                        Some(Duration::from_secs(60)),
                     );
                 }
                 spawn_background_drain(boot_app, boot_state);

@@ -19,7 +19,7 @@ pub use pipeline::{
     BOUNDED_BATCH_CAPACITY, DrainStats, ProcessedJob, commit_processed_job, drain_pending_jobs,
     execute_job,
 };
-pub use thumbs::{compute_dominant_rgb, generate_thumbnails};
+pub use thumbs::{compute_dominant_rgb, generate_thumbnails, prune_orphan_thumbnails};
 pub use watcher::{
     TOMBSTONE_WINDOW_MS, collect_supported_files_in_dir, reconcile_directory_diff,
     reconcile_single_file, start_watcher,

@@ -2,7 +2,10 @@ use anyhow::Result;
 use clap::Parser;
 use core_indexer::{for_each_pdf_page, generate_thumbnails};
 use core_inference::{OcrEngine, SiglipTextEncoder, SiglipVisionEncoder, quantize_i8};
-use memex_types::{IndexedUnitData, WorkerRequest, WorkerResponse};
+use memex_types::{
+    IndexedUnitData, WORKER_FRAME_PREFIX, WorkerRequest, WorkerRequestEnvelope, WorkerResponse,
+    WorkerResponseEnvelope,
+};
 use pdfium_render::prelude::Pdfium;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -132,7 +135,6 @@ impl WorkerState {
                 Ok((
                     WorkerResponse::TextEmbedding {
                         vec_int8: i8_vec.to_vec(),
-                        vec_f32: f32_vec.to_vec(),
                     },
                     false,
                 ))
@@ -260,27 +262,34 @@ fn main() -> Result<()> {
         busy.store(true, Ordering::SeqCst);
         last_active.store(now_secs(), Ordering::Relaxed);
 
-        let (resp, should_exit) = match serde_json::from_str::<WorkerRequest>(trimmed) {
-            Ok(req) => match state.handle(req) {
-                Ok(pair) => pair,
+        let (req_id, resp, should_exit) =
+            match serde_json::from_str::<WorkerRequestEnvelope>(trimmed) {
+                Ok(env) => match state.handle(env.payload) {
+                    Ok((r, exit)) => (env.req_id, r, exit),
+                    Err(e) => (
+                        env.req_id,
+                        WorkerResponse::Error {
+                            message: e.to_string(),
+                        },
+                        false,
+                    ),
+                },
                 Err(e) => (
+                    0,
                     WorkerResponse::Error {
-                        message: e.to_string(),
+                        message: format!("invalid request JSON: {e}"),
                     },
                     false,
                 ),
-            },
-            Err(e) => (
-                WorkerResponse::Error {
-                    message: format!("invalid request JSON: {e}"),
-                },
-                false,
-            ),
-        };
+            };
 
         last_active.store(now_secs(), Ordering::Relaxed);
         busy.store(false, Ordering::SeqCst);
-        writeln!(out, "{}", serde_json::to_string(&resp)?)?;
+        let framed = WorkerResponseEnvelope {
+            req_id,
+            payload: resp,
+        };
+        writeln!(out, "{WORKER_FRAME_PREFIX}{}", serde_json::to_string(&framed)?)?;
         out.flush()?;
 
         if should_exit {

@@ -40,13 +40,23 @@ impl QueryVecCache {
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<[i8; 768]> {
-        self.map.get(key).copied()
+    fn touch(&mut self, key: &str) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.to_string());
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<[i8; 768]> {
+        let vec = self.map.get(key).copied()?;
+        self.touch(key);
+        Some(vec)
     }
 
     pub fn insert(&mut self, key: String, vec: [i8; 768]) {
         if let std::collections::hash_map::Entry::Occupied(mut e) = self.map.entry(key.clone()) {
             e.insert(vec);
+            self.touch(&key);
             return;
         }
         if self.order.len() >= MAX_QUERY_CACHE
@@ -56,6 +66,11 @@ impl QueryVecCache {
         }
         self.order.push_back(key.clone());
         self.map.insert(key, vec);
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
     }
 }
 
@@ -271,11 +286,15 @@ impl AppState {
             build_worker_config(&self.worker_exe, &self.models_dir, &self.pdfium_dll);
         self.using_pruned_text
             .store(using_pruned_text, Ordering::Relaxed);
+        let mut changed = false;
         if let Ok(mut w) = self.worker.try_lock() {
-            w.update_config(cfg.clone());
+            changed |= w.update_config(cfg.clone());
         }
         if let Ok(mut qw) = self.query_worker.try_lock() {
-            qw.update_config(cfg);
+            changed |= qw.update_config(cfg);
+        }
+        if changed && let Ok(mut cache) = self.query_cache.try_lock() {
+            cache.clear();
         }
     }
 
@@ -294,5 +313,29 @@ impl AppState {
             .ok()
             .and_then(|mut pins| pins.remove(&asset_id))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_vec_cache_evicts_least_recently_used_and_clears() {
+        let mut cache = QueryVecCache::new();
+        for i in 0..MAX_QUERY_CACHE {
+            let mut v = [0i8; 768];
+            v[0] = i as i8;
+            cache.insert(format!("q{i}"), v);
+        }
+        // Touch q0 so q1 becomes the least recently used entry.
+        assert_eq!(cache.get("q0").unwrap()[0], 0);
+        cache.insert("new".into(), [99i8; 768]);
+        assert!(cache.get("q0").is_some());
+        assert!(cache.get("q1").is_none());
+        assert!(cache.get("new").is_some());
+
+        cache.clear();
+        assert!(cache.get("q0").is_none());
     }
 }

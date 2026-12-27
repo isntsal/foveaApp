@@ -340,6 +340,19 @@ impl MemexDb {
         Ok(rows)
     }
 
+    pub fn list_active_thumb_keys(&self) -> Result<HashSet<String>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT u.thumb_key
+             FROM units u
+             JOIN assets a ON a.id = u.asset_id
+             WHERE a.missing_since_ms IS NULL AND u.thumb_key IS NOT NULL",
+        )?;
+        let keys = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        Ok(keys)
+    }
+
     pub fn list_unit_ids_for_asset(&self, asset_id: i64) -> Result<Vec<i64>, DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT id FROM units WHERE asset_id = ?1 ORDER BY unit_index ASC",

@@ -7,7 +7,7 @@ use core_db::ReconcileOutcome;
 use core_indexer::{
     BOUNDED_BATCH_CAPACITY, check_local_models, classify_kind, collect_supported_files_in_dir,
     commit_processed_job, download_manifest_resumable, execute_job, fetch_manifest,
-    reconcile_single_file, start_watcher,
+    prune_orphan_thumbnails, reconcile_single_file, start_watcher,
 };
 use memex_types::{
     AppStatus, AssetKind, BoardDetail, BoardNodeItem, BoardNodeLayoutUpdate, BoardSummary,
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
@@ -244,7 +244,7 @@ pub fn spawn_background_drain(app: AppHandle, state: Arc<AppState>) {
                             }
                             Err(err) => {
                                 let msg = err.to_string();
-                                last_error = Some(msg.clone());
+                                last_error = Some(format!("{file_name}: {msg}"));
                                 let backoff_ms = (10_000i64 << (job.attempts.clamp(0, 6) as u32))
                                     .min(600_000);
                                 let _ = db.mark_job_failed(
@@ -649,7 +649,7 @@ pub async fn search_assets(
 
         let needs_semantic = trimmed.chars().any(|c| c.is_alphabetic());
         let cached_vec = if needs_semantic {
-            st.query_cache.lock().ok().and_then(|c| c.get(&trimmed))
+            st.query_cache.lock().ok().and_then(|mut c| c.get(&trimmed))
         } else {
             None
         };
@@ -669,7 +669,7 @@ pub async fn search_assets(
             match worker.send(&WorkerRequest::EmbedText {
                 query: trimmed.clone(),
             }) {
-                Ok(WorkerResponse::TextEmbedding { vec_int8, .. }) => {
+                Ok(WorkerResponse::TextEmbedding { vec_int8 }) => {
                     let arr = slice_to_i8_vec(&vec_int8)?;
                     if let Ok(mut c) = st.query_cache.lock() {
                         c.insert(trimmed.clone(), arr);
@@ -859,6 +859,58 @@ pub async fn copy_unit_text(
     .await
 }
 
+#[cfg(windows)]
+fn find_msedge_exe() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for env_key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(env_key) {
+            candidates.push(
+                PathBuf::from(base)
+                    .join("Microsoft")
+                    .join("Edge")
+                    .join("Application")
+                    .join("msedge.exe"),
+            );
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            candidates.push(dir.join("msedge.exe"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(windows)]
+fn reveal_in_explorer_shell(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let init_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED);
+        let should_uninit = init_hr >= 0;
+        let pidl = ILCreateFromPathW(wide.as_ptr());
+        let ok = if !pidl.is_null() {
+            let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+            ILFree(pidl);
+            hr >= 0
+        } else {
+            false
+        };
+        if should_uninit {
+            CoUninitialize();
+        }
+        ok
+    }
+}
+
 #[tauri::command]
 pub async fn open_unit(
     app: AppHandle,
@@ -874,16 +926,12 @@ pub async fn open_unit(
                 .ok_or_else(|| "unit not found".to_string())?
         };
         if detail.kind == AssetKind::Pdf {
-            let url = encode_file_url_for_pdf(&detail.abs_path, detail.unit_index + 1);
-            let mut cmd = Command::new("cmd");
-            cmd.args(["/C", "start", "", "msedge", &url]);
             #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            if cmd.spawn().is_ok() {
-                return Ok(());
+            if let Some(edge_exe) = find_msedge_exe() {
+                let url = encode_file_url_for_pdf(&detail.abs_path, detail.unit_index + 1);
+                if Command::new(edge_exe).arg(&url).spawn().is_ok() {
+                    return Ok(());
+                }
             }
         }
         use tauri_plugin_opener::OpenerExt;
@@ -904,6 +952,14 @@ pub async fn reveal_unit(state: State<'_, Arc<AppState>>, unit_id: i64) -> Resul
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unit not found".to_string())?
         };
+        let target = PathBuf::from(&detail.abs_path);
+        if !target.exists() {
+            return Err(format!("File no longer exists: {}", detail.abs_path));
+        }
+        #[cfg(windows)]
+        if reveal_in_explorer_shell(&target) {
+            return Ok(());
+        }
         Command::new("explorer.exe")
             .arg(format!("/select,{}", detail.abs_path))
             .spawn()
@@ -1058,6 +1114,8 @@ pub async fn pick_files_and_add(
     .await
 }
 
+/// Programmatic IPC helper to attach a watched folder directly by path
+/// (UI uses `pick_folder_and_add` / `import_paths`).
 #[tauri::command]
 pub async fn add_watched_folder(
     app: AppHandle,
@@ -1078,8 +1136,18 @@ pub async fn remove_watched_folder(
         if let Ok(mut ws) = st.watchers.lock() {
             ws.remove(&root_id);
         }
-        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.remove_root(root_id).map_err(|e| e.to_string())
+        let active_keys = {
+            let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            db.remove_root(root_id).map_err(|e| e.to_string())?;
+            db.list_active_thumb_keys().map_err(|e| e.to_string())?
+        };
+        let min_age = if st.drain_running.load(Ordering::Relaxed) {
+            Some(Duration::from_secs(60))
+        } else {
+            None
+        };
+        let _ = prune_orphan_thumbnails(&st.cache_dir, &active_keys, min_age);
+        Ok(())
     })
     .await
 }
@@ -1100,9 +1168,11 @@ pub async fn set_global_shortcut(
         .map_err(|_| "shortcut lock poisoned".to_string())?
         .clone();
     let _ = app.global_shortcut().unregister(old.as_str());
-    app.global_shortcut()
-        .register(cleaned.as_str())
-        .map_err(|e| format!("Could not register shortcut '{cleaned}': {e}"))?;
+    if let Err(e) = app.global_shortcut().register(cleaned.as_str()) {
+        // Restore previous shortcut if the new combination is invalid or reserved.
+        let _ = app.global_shortcut().register(old.as_str());
+        return Err(format!("Could not register shortcut '{cleaned}': {e}"));
+    }
     *state
         .shortcut
         .lock()
