@@ -1,19 +1,24 @@
+pub mod clipboard;
 pub mod commands;
 pub mod state;
 pub mod thumb_protocol;
 
 use commands::{
     BoardUpdatedEvent, IndexingProgressEvent, ModelDownloadProgressEvent, add_watched_folder,
-    cancel_model_download, copy_unit_text, create_board, delete_board, dismiss_canvas,
-    dismiss_spotlight, get_app_status, get_board_detail, get_model_status, get_unit_detail,
-    list_boards, open_canvas, open_spotlight, open_unit, pin_unit_to_board,
-    populate_board_from_index, remove_board_node, remove_watched_folder, rename_board,
-    reveal_unit, search_assets, search_by_clipboard_image, search_by_image_bytes,
-    set_global_shortcut, start_model_download, update_board_node_note, update_board_nodes_layout,
+    attach_watcher_and_scan_root, cancel_model_download, copy_unit_text, create_board,
+    delete_board, dismiss_canvas, dismiss_spotlight, get_app_status, get_board_detail,
+    get_model_status, get_unit_detail, import_paths, inspect_clipboard, list_boards, open_canvas,
+    open_spotlight, open_unit, pick_files_and_add, pick_folder_and_add, pin_unit_to_board,
+    populate_board_from_index,
+    quit_app, remove_board_node, remove_watched_folder, rename_board, reveal_unit,
+    save_clipboard_image_and_index, search_assets, search_by_clipboard_image,
+    search_by_image_bytes, search_by_image_path, set_global_shortcut, spawn_background_drain,
+    start_model_download, update_board_node_note, update_board_nodes_layout,
 };
+use memex_types::BoardUpdatedPayload;
 use specta_typescript::Typescript;
 use state::AppState;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -21,7 +26,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-use tauri_specta::{Builder, ErrorHandlingMode, collect_commands, collect_events};
+use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
@@ -31,11 +36,17 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             get_app_status,
             search_assets,
             search_by_image_bytes,
+            search_by_image_path,
             search_by_clipboard_image,
+            inspect_clipboard,
+            import_paths,
+            save_clipboard_image_and_index,
             get_unit_detail,
             copy_unit_text,
             open_unit,
             reveal_unit,
+            pick_folder_and_add,
+            pick_files_and_add,
             add_watched_folder,
             remove_watched_folder,
             set_global_shortcut,
@@ -53,6 +64,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             open_canvas,
             open_spotlight,
             dismiss_canvas,
+            quit_app,
             get_model_status,
             start_model_download,
             cancel_model_download,
@@ -70,30 +82,51 @@ pub fn export_bindings(builder: &Builder<tauri::Wry>, out_path: &Path) {
         .expect("failed to export tauri-specta TypeScript bindings");
 }
 
-pub fn show_spotlight(app: &AppHandle) {
+/// Must only be called from `setup()` or a background thread / async command — NEVER
+/// from a synchronous command or OS event handler (deadlocks WebView2 on Windows).
+pub fn show_spotlight_blocking(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<Arc<AppState>>();
+    let _guard = state
+        .window_create_lock
+        .lock()
+        .map_err(|_| "window lock poisoned".to_string())?;
+
     if let Some(win) = app.get_webview_window("spotlight") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
-        return;
+        return Ok(());
     }
 
-    let _ = WebviewWindowBuilder::new(app, "spotlight", WebviewUrl::App("index.html".into()))
+    WebviewWindowBuilder::new(app, "spotlight", WebviewUrl::App("index.html".into()))
         .title("Fovea")
         .inner_size(940.0, 620.0)
         .min_inner_size(680.0, 460.0)
         .center()
         .decorations(true)
         .focused(true)
-        .build();
+        .build()
+        .map_err(|e| format!("failed to open Spotlight window: {e}"))?;
+    Ok(())
 }
 
-pub fn show_canvas(app: &AppHandle, board_id: Option<i64>) {
+/// Must only be called from `setup()` or a background thread / async command — NEVER
+/// from a synchronous command or OS event handler (deadlocks WebView2 on Windows).
+pub fn show_canvas_blocking(app: &AppHandle, board_id: Option<i64>) -> Result<(), String> {
+    let state = app.state::<Arc<AppState>>();
+    let _guard = state
+        .window_create_lock
+        .lock()
+        .map_err(|_| "window lock poisoned".to_string())?;
+
     if let Some(win) = app.get_webview_window("canvas") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
-        return;
+        if let Some(id) = board_id {
+            let _ = BoardUpdatedEvent(BoardUpdatedPayload { board_id: id }).emit(app);
+        }
+        return Ok(());
     }
 
     let url = match board_id {
@@ -101,28 +134,64 @@ pub fn show_canvas(app: &AppHandle, board_id: Option<i64>) {
         None => "index.html#canvas".to_string(),
     };
 
-    let _ = WebviewWindowBuilder::new(app, "canvas", WebviewUrl::App(url.into()))
+    WebviewWindowBuilder::new(app, "canvas", WebviewUrl::App(url.into()))
         .title("Fovea — Spatial Board")
         .inner_size(1280.0, 820.0)
         .min_inner_size(800.0, 560.0)
         .center()
         .decorations(true)
         .focused(true)
-        .build();
+        .build()
+        .map_err(|e| format!("failed to open Spatial Board window: {e}"))?;
+    Ok(())
 }
 
-pub fn toggle_spotlight(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("spotlight") {
-        if win.is_focused().unwrap_or(false) {
-            let _ = win.close();
-        } else {
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
+pub fn show_spotlight_async(app: AppHandle) {
+    std::thread::spawn(move || {
+        if let Err(err) = show_spotlight_blocking(&app) {
+            eprintln!("[warn] {err}");
         }
-    } else {
-        show_spotlight(app);
+    });
+}
+
+pub fn show_canvas_async(app: AppHandle, board_id: Option<i64>) {
+    std::thread::spawn(move || {
+        if let Err(err) = show_canvas_blocking(&app, board_id) {
+            eprintln!("[warn] {err}");
+        }
+    });
+}
+
+pub fn toggle_spotlight_async(app: AppHandle) {
+    std::thread::spawn(move || {
+        if let Some(win) = app.get_webview_window("spotlight") {
+            if win.is_focused().unwrap_or(false) {
+                let _ = win.close();
+            } else {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        } else if let Err(err) = show_spotlight_blocking(&app) {
+            eprintln!("[warn] {err}");
+        }
+    });
+}
+
+pub fn quit_fovea(app: &AppHandle) {
+    let st = app.state::<Arc<AppState>>();
+    st.exiting.store(true, Ordering::SeqCst);
+    st.download_cancel.store(true, Ordering::Relaxed);
+    if let Ok(mut w) = st.worker.try_lock() {
+        w.shutdown();
     }
+    if let Ok(mut qw) = st.query_worker.try_lock() {
+        qw.shutdown();
+    }
+    for (_, win) in app.webview_windows() {
+        let _ = win.destroy();
+    }
+    app.exit(0);
 }
 
 pub fn run() {
@@ -148,7 +217,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        toggle_spotlight(app);
+                        toggle_spotlight_async(app.clone());
                     }
                 })
                 .build(),
@@ -173,20 +242,13 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&open_item, &canvas_item, &quit_item])?;
 
             let mut tray = TrayIconBuilder::with_id("fovea-tray")
-                .tooltip("Fovea — Local Visual Memory")
+                .tooltip("Fovea — Local Visual Memory (running in tray)")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
-                    "open" => show_spotlight(app),
-                    "canvas" => show_canvas(app, None),
-                    "quit" => {
-                        let st = app.state::<Arc<AppState>>();
-                        st.exiting.store(true, Ordering::Relaxed);
-                        if let Ok(mut w) = st.worker.lock() {
-                            w.shutdown();
-                        }
-                        app.exit(0);
-                    }
+                    "open" => show_spotlight_async(app.clone()),
+                    "canvas" => show_canvas_async(app.clone(), None),
+                    "quit" => quit_fovea(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {
@@ -196,7 +258,7 @@ pub fn run() {
                         ..
                     } = ev
                     {
-                        toggle_spotlight(tray.app_handle());
+                        toggle_spotlight_async(tray.app_handle().clone());
                     }
                 });
             if let Some(icon) = app.default_window_icon().cloned() {
@@ -214,7 +276,7 @@ pub fn run() {
                 eprintln!("[warn] global shortcut '{sc}' unavailable: {err}");
             }
 
-            // 60s idle watchdog for the disposable memex-worker.exe subprocess.
+            // 60s idle watchdog for the disposable memex-worker.exe subprocesses.
             let wd_state = Arc::clone(&state_for_setup);
             std::thread::spawn(move || {
                 loop {
@@ -222,16 +284,47 @@ pub fn run() {
                     if wd_state.exiting.load(Ordering::Relaxed) {
                         break;
                     }
-                    if let Ok(mut w) = wd_state.worker.lock() {
+                    if let Ok(mut w) = wd_state.worker.try_lock() {
                         w.shutdown_if_idle(Duration::from_secs(60));
+                    }
+                    if let Ok(mut qw) = wd_state.query_worker.try_lock() {
+                        qw.shutdown_if_idle(Duration::from_secs(60));
                     }
                 }
             });
 
+            // Restore live NTFS watchers for all previously added watched folders on startup
+            // and resume any leftover pending ingest jobs without blocking window launch.
+            let boot_app = app.handle().clone();
+            let boot_state = Arc::clone(&state_for_setup);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let roots = boot_state
+                    .db
+                    .lock()
+                    .ok()
+                    .and_then(|db| db.list_roots_with_counts().ok())
+                    .unwrap_or_default();
+                for r in roots {
+                    if r.enabled {
+                        let dir = PathBuf::from(&r.path);
+                        if dir.is_dir() {
+                            attach_watcher_and_scan_root(
+                                boot_app.clone(),
+                                Arc::clone(&boot_state),
+                                r.id,
+                                dir,
+                            );
+                        }
+                    }
+                }
+                spawn_background_drain(boot_app, boot_state);
+            });
+
             if start_canvas {
-                show_canvas(app.handle(), None);
+                let _ = show_canvas_blocking(app.handle(), None);
             } else if !start_in_tray {
-                show_spotlight(app.handle());
+                let _ = show_spotlight_blocking(app.handle());
             }
             Ok(())
         })

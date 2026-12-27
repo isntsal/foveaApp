@@ -173,9 +173,16 @@
 
 .canvas-empty p {
   margin: 0;
-  max-width: 38ch;
+  max-width: 44ch;
   font-size: var(--text-sm);
   color: var(--ink-muted);
+}
+
+.canvas-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
 }
 
 .canvas-error {
@@ -378,6 +385,47 @@
 .footer-toast {
   color: var(--accent);
   font-weight: 600;
+}
+
+.footer-indexing {
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(243, 241, 236, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+:root[data-theme="charcoal"] .drop-overlay {
+  background: rgba(20, 21, 19, 0.9);
+}
+
+.drop-overlay-box {
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 24px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--ink);
+}
+
+.drop-overlay-box span {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
 }
 
 .theme-toggle {

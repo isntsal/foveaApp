@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { commands, events } from "../bindings";
+  import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
   import type {
     ModelDownloadProgress_Serialize as ModelDownloadProgress,
     ModelFileStatus,
@@ -14,6 +15,8 @@
     typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
   let theme = $state<ThemeChoice>("paper");
+  let lang = $state<LangChoice>(loadSavedLang());
+  const t = $derived(STRINGS[lang]);
   let files = $state<ModelFileStatus[]>([]);
   let totalBytes = $state(0);
   let downloadedBytes = $state(0);
@@ -51,10 +54,15 @@
     applyTheme(order[(order.indexOf(theme) + 1) % order.length]);
   }
 
+  function setLang(next: LangChoice) {
+    lang = next;
+    saveLang(next);
+  }
+
   function themeLabel(choice: ThemeChoice): string {
-    if (choice === "paper") return "Paper";
-    if (choice === "charcoal") return "Charcoal";
-    return "Auto";
+    if (choice === "paper") return t.themePaper;
+    if (choice === "charcoal") return t.themeCharcoal;
+    return t.themeAuto;
   }
 
   const pct = $derived(
@@ -206,10 +214,10 @@
   }
 
   function fileStatusLabel(f: ModelFileStatus): string {
-    if (f.verified) return "Verified";
+    if (f.verified) return t.stateVerified;
     if (active && currentFile === f.filename) return currentStage;
-    if (f.downloaded_bytes > 0) return `${formatMb(f.downloaded_bytes)} saved`;
-    return "Pending";
+    if (f.downloaded_bytes > 0) return t.stateSaved(formatMb(f.downloaded_bytes));
+    return t.statePending;
   }
 
   onMount(() => {
@@ -257,10 +265,8 @@
   <main class="setup-main">
     <section class="setup-panel" aria-label="First-run local model setup">
       <div class="setup-intro">
-        <h1 class="setup-title">Download local AI models</h1>
-        <p class="setup-subtitle">
-          100% offline after setup · SHA-256 verified · zero cloud uploads
-        </p>
+        <h1 class="setup-title">{t.setupTitle}</h1>
+        <p class="setup-subtitle">{t.setupSubtitle}</p>
       </div>
 
       <div class="progress-block">
@@ -295,30 +301,36 @@
       <div class="setup-actions">
         {#if completed}
           <button type="button" class="primary-action" onclick={() => onReady?.()}>
-            Open Fovea
+            {t.setupOpenFovea}
           </button>
         {:else if active}
           <button type="button" class="secondary-action" onclick={() => void handlePause()}>
-            Pause download
+            {t.setupPause}
           </button>
         {:else}
           <button type="button" class="primary-action" onclick={() => void handleStartOrResume()}>
             {errorMessage
-              ? "Retry download"
+              ? t.setupRetry
               : hasPartial || paused
-                ? "Resume download"
-                : `Download models (${formatMb(totalBytes)})`}
+                ? t.setupResume
+                : t.setupDownload(formatMb(totalBytes))}
           </button>
         {/if}
-        <span class="source-note">Source: {manifestUrl}</span>
+        <span class="source-note">{t.setupSource} {manifestUrl}</span>
       </div>
     </section>
   </main>
 
   <footer class="setup-footer">
-    <span>Resumable HTTPS · Verified with SHA-256 before activation</span>
-    <button type="button" class="theme-toggle" onclick={cycleTheme} title="Switch theme">
-      {themeLabel(theme)}
-    </button>
+    <span>{t.setupFooter}</span>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <div class="lang-toggle" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
+        <button type="button" class="lang-btn" aria-pressed={lang === "en"} onclick={() => setLang("en")}>EN</button>
+        <button type="button" class="lang-btn" aria-pressed={lang === "es"} onclick={() => setLang("es")}>ES</button>
+      </div>
+      <button type="button" class="theme-toggle" onclick={cycleTheme} title={t.themeToggleTitle}>
+        {themeLabel(theme)}
+      </button>
+    </div>
   </footer>
 </div>

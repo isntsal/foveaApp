@@ -9,11 +9,27 @@ export const commands = {
 	getAppStatus: (options?: InvokeOptions) => typedError<AppStatus, string>(__TAURI_INVOKE("get_app_status", undefined, options)),
 	searchAssets: (query: string, filter: SearchFilter_Deserialize, limit: number, options?: InvokeOptions) => typedError<SearchResponse_Serialize, string>(__TAURI_INVOKE("search_assets", { query, filter, limit }, options)),
 	searchByImageBytes: (bytesBase64: string, filter: SearchFilter_Deserialize, limit: number, options?: InvokeOptions) => typedError<SearchResponse_Serialize, string>(__TAURI_INVOKE("search_by_image_bytes", { bytesBase64, filter, limit }, options)),
+	searchByImagePath: (path: string, filter: SearchFilter_Deserialize, limit: number, options?: InvokeOptions) => typedError<SearchResponse_Serialize, string>(__TAURI_INVOKE("search_by_image_path", { path, filter, limit }, options)),
 	searchByClipboardImage: (filter: SearchFilter_Deserialize, limit: number, options?: InvokeOptions) => typedError<SearchResponse_Serialize, string>(__TAURI_INVOKE("search_by_clipboard_image", { filter, limit }, options)),
+	inspectClipboard: (options?: InvokeOptions) => typedError<ClipboardInspection, string>(__TAURI_INVOKE("inspect_clipboard", undefined, options)),
+	importPaths: (paths: string[], pinBoardId: number | null, options?: InvokeOptions) => typedError<ImportPathsResult, string>(__TAURI_INVOKE("import_paths", { paths, pinBoardId }, options)),
+	saveClipboardImageAndIndex: (bytesBase64: string | null, pinBoardId: number | null, options?: InvokeOptions) => typedError<ImportPathsResult, string>(__TAURI_INVOKE("save_clipboard_image_and_index", { bytesBase64, pinBoardId }, options)),
 	getUnitDetail: (unitId: number, options?: InvokeOptions) => typedError<UnitDetail_Serialize | null, string>(__TAURI_INVOKE("get_unit_detail", { unitId }, options)),
 	copyUnitText: (unitId: number, options?: InvokeOptions) => typedError<string, string>(__TAURI_INVOKE("copy_unit_text", { unitId }, options)),
 	openUnit: (unitId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_unit", { unitId }, options)),
 	revealUnit: (unitId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("reveal_unit", { unitId }, options)),
+	/**
+	 * Opens the native Windows Explorer folder picker starting in the user's local
+	 * Documents directory (owned by the Spotlight window so it stays on top) and
+	 * immediately starts indexing the selected folder in the background.
+	 */
+	pickFolderAndAdd: (lang: string | null, options?: InvokeOptions) => typedError<WatchedRootInfo | null, string>(__TAURI_INVOKE("pick_folder_and_add", { lang }, options)),
+	/**
+	 * Opens the native Windows multi-file picker showing all supported images, PDFs,
+	 * and notes so users can visually see and select one or many files directly
+	 * (Zero-Lock-In: files stay where they are on disk).
+	 */
+	pickFilesAndAdd: (pinBoardId: number | null, lang: string | null, options?: InvokeOptions) => typedError<ImportPathsResult | null, string>(__TAURI_INVOKE("pick_files_and_add", { pinBoardId, lang }, options)),
 	addWatchedFolder: (path: string, options?: InvokeOptions) => typedError<WatchedRootInfo, string>(__TAURI_INVOKE("add_watched_folder", { path }, options)),
 	removeWatchedFolder: (rootId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("remove_watched_folder", { rootId }, options)),
 	setGlobalShortcut: (shortcut: string, options?: InvokeOptions) => typedError<string, string>(__TAURI_INVOKE("set_global_shortcut", { shortcut }, options)),
@@ -31,6 +47,7 @@ export const commands = {
 	openCanvas: (boardId: number | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_canvas", { boardId }, options)),
 	openSpotlight: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_spotlight", undefined, options)),
 	dismissCanvas: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("dismiss_canvas", undefined, options)),
+	quitApp: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("quit_app", undefined, options)),
 	getModelStatus: (options?: InvokeOptions) => typedError<ModelSetupStatus, string>(__TAURI_INVOKE("get_model_status", undefined, options)),
 	startModelDownload: (manifestUrl: string | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("start_model_download", { manifestUrl }, options)),
 	cancelModelDownload: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("cancel_model_download", undefined, options)),
@@ -167,6 +184,20 @@ export type BoardUpdatedEvent = BoardUpdatedPayload;
 
 export type BoardUpdatedPayload = {
 	board_id: number,
+};
+
+export type ClipboardInspection = {
+	file_paths: string[],
+	has_bitmap: boolean,
+};
+
+export type ImportPathsResult = {
+	folders_added: number,
+	files_queued: number,
+	files_already_indexed: number,
+	unsupported_skipped: number,
+	pinned_immediately: number,
+	pending_pin_assets: number,
 };
 
 export type IndexingProgress = IndexingProgress_Serialize | IndexingProgress_Deserialize;

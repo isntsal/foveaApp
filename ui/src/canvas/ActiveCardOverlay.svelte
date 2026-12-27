@@ -1,10 +1,12 @@
 <script lang="ts">
   import type { UnitDetail_Serialize as UnitDetail } from "../bindings";
+  import { STRINGS, type LangChoice } from "../i18n";
   import type { SelectedCardRect } from "./types";
 
   let {
     selection,
     detail,
+    lang = "en",
     onOpen,
     onCopy,
     onReveal,
@@ -14,6 +16,7 @@
   }: {
     selection: SelectedCardRect;
     detail: UnitDetail | null;
+    lang?: LangChoice;
     onOpen: () => void;
     onCopy: () => void;
     onReveal: () => void;
@@ -21,6 +24,8 @@
     onRemove: () => void;
     onClose: () => void;
   } = $props();
+
+  const t = $derived(STRINGS[lang]);
 
   let noteDraft = $state("");
   let lastCardId = -1;
@@ -55,13 +60,13 @@
     const c = selection.card;
     if (c.kind === "pdf") {
       return c.pageCount
-        ? `Page ${c.unitIndex + 1} of ${c.pageCount}`
-        : `Page ${c.unitIndex + 1}`;
+        ? t.pageOf(c.unitIndex + 1, c.pageCount)
+        : `p. ${c.unitIndex + 1}`;
     }
     if (c.width && c.height) {
       return `${c.width} × ${c.height}`;
     }
-    return "Text note";
+    return t.textNote;
   });
 
   const excerptText = $derived(
@@ -102,7 +107,7 @@
       <p class="overlay-path">{selection.card.relPath}</p>
       <p class="overlay-meta">{displayMeta}</p>
     </div>
-    <button type="button" class="overlay-close" onclick={onClose} aria-label="Close card inspector">
+    <button type="button" class="overlay-close" onclick={onClose} aria-label={t.closeInspectorAria}>
       ×
     </button>
   </div>
@@ -112,11 +117,11 @@
   {/if}
 
   <label class="overlay-note-wrap">
-    <span class="overlay-note-label">Note</span>
+    <span class="overlay-note-label">{t.noteLabel}</span>
     <input
       class="overlay-note-input"
       type="text"
-      placeholder="Add a reference note..."
+      placeholder={t.notePlaceholder}
       bind:value={noteDraft}
       onblur={commitNote}
       onkeydown={handleNoteKeydown}
@@ -125,10 +130,10 @@
 
   <div class="overlay-actions">
     <button type="button" class="primary-action" onclick={onOpen}>
-      {selection.card.kind === "pdf" ? `Open page ${selection.card.unitIndex + 1}` : "Open"}
+      {selection.card.kind === "pdf" ? t.openPage(selection.card.unitIndex + 1) : t.open}
     </button>
-    <button type="button" class="text-action" onclick={onCopy}>Copy</button>
-    <button type="button" class="text-action" onclick={onReveal}>Reveal</button>
-    <button type="button" class="text-action danger-action" onclick={onRemove}>Remove</button>
+    <button type="button" class="text-action" onclick={onCopy}>{t.copy}</button>
+    <button type="button" class="text-action" onclick={onReveal}>{t.reveal}</button>
+    <button type="button" class="text-action danger-action" onclick={onRemove}>{t.remove}</button>
   </div>
 </div>

@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { commands, events } from "../bindings";
+  import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
   import type {
     BoardNodeItem_Serialize as BoardNodeItem,
     BoardSummary,
+    ImportPathsResult,
+    IndexingProgress_Serialize as IndexingProgress,
     UnitDetail_Serialize as UnitDetail,
   } from "../bindings";
   import ActiveCardOverlay from "./ActiveCardOverlay.svelte";
@@ -37,7 +40,7 @@
   }
 
   function basename(relPath: string): string {
-    const parts = relPath.split(/[\\/]/);
+    const parts = relPath.split(/[\\/]/).filter(Boolean);
     return parts[parts.length - 1] || relPath;
   }
 
@@ -143,11 +146,9 @@
         ctx.fillStyle = light ? "#FAF9F6" : "#1B1D1A";
         ctx.fillRect(0, 0, w, h);
 
-        // Header bar
         ctx.fillStyle = hex;
         ctx.fillRect(0, 0, w, Math.round(h * 0.16));
 
-        // Editorial grid diagram / code lines
         ctx.fillStyle = light ? "#171816" : "#ECEAE4";
         ctx.font = `600 ${Math.round(w * 0.055)}px "Cascadia Mono", Consolas, monospace`;
         ctx.fillText(`PLATE #${String(idx).padStart(4, "0")}`, Math.round(w * 0.06), Math.round(h * 0.11));
@@ -167,7 +168,6 @@
           );
         }
 
-        // Geometric accent block inside diagram box
         ctx.strokeStyle = hex;
         ctx.lineWidth = Math.max(2, Math.round(w * 0.008));
         ctx.strokeRect(
@@ -187,7 +187,6 @@
         ctx.lineTo(Math.round(w * 0.56), Math.round(h * 0.40));
         ctx.stroke();
 
-        // Yield once so queued tasks remain interruptible during rapid pans.
         await Promise.resolve();
         if (signal.aborted) {
           throw new DOMException("aborted", "AbortError");
@@ -206,10 +205,15 @@
   let selectedRect = $state<SelectedCardRect | null>(null);
   let selectedDetail = $state<UnitDetail | null>(null);
   let theme = $state<ThemeChoice>("paper");
+  let lang = $state<LangChoice>(loadSavedLang());
+  const t = $derived(STRINGS[lang]);
   let toast = $state<string | null>(null);
   let errorMessage = $state<string | null>(null);
   let creatingBoard = $state(false);
   let newBoardName = $state("");
+  let pickingFiles = $state(false);
+  let isDraggingOver = $state(false);
+  let progress = $state<IndexingProgress | null>(null);
   let telemetry = $state<CanvasTelemetry>({
     totalCards: 0,
     visibleCards: 0,
@@ -245,7 +249,36 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast = null;
-    }, 2000);
+    }, 2600);
+  }
+
+  function setLang(next: LangChoice) {
+    lang = next;
+    saveLang(next);
+  }
+
+  function formatBoardImportToast(res: ImportPathsResult): string {
+    const totalAdded = res.pinned_immediately + res.pending_pin_assets;
+    if (res.pinned_immediately > 0 && res.pending_pin_assets > 0) {
+      return t.boardPinnedAndMore(res.pinned_immediately, res.pending_pin_assets);
+    }
+    if (res.pending_pin_assets > 0) {
+      return res.pending_pin_assets === 1
+        ? t.boardIndexingOne
+        : t.boardIndexingMany(res.pending_pin_assets);
+    }
+    if (totalAdded > 0) {
+      return totalAdded === 1
+        ? t.boardAddedOne
+        : t.boardAddedMany(totalAdded);
+    }
+    if (res.folders_added > 0) {
+      return t.boardWatchingFolders(res.folders_added);
+    }
+    if (res.unsupported_skipped > 0) {
+      return t.importNoSupported;
+    }
+    return t.boardNothingNew;
   }
 
   function applyTheme(next: ThemeChoice) {
@@ -271,9 +304,9 @@
   }
 
   function themeLabel(choice: ThemeChoice): string {
-    if (choice === "paper") return "Paper";
-    if (choice === "charcoal") return "Charcoal";
-    return "Auto";
+    if (choice === "paper") return t.themePaper;
+    if (choice === "charcoal") return t.themeCharcoal;
+    return t.themeAuto;
   }
 
   function flushPendingMoves() {
@@ -300,6 +333,7 @@
   async function loadBoard(boardId: number | null, fitView = true) {
     if (!isTauri) return;
     errorMessage = null;
+    const prevCount = telemetry.totalCards;
     const listRes = await commands.listBoards();
     if (listRes.status === "ok") {
       boards = listRes.data;
@@ -312,7 +346,51 @@
     if (!detailRes.data) return;
     activeBoardId = detailRes.data.board.id;
     const cards = detailRes.data.nodes.map(nodeToCard);
-    engine?.setCards(cards, fitView);
+    engine?.setCards(cards, fitView || (prevCount === 0 && cards.length > 0));
+  }
+
+  async function importToBoard(paths: string[]) {
+    if (!isTauri || paths.length === 0) return;
+    errorMessage = null;
+    try {
+      const res = await commands.importPaths(paths, activeBoardId);
+      if (res.status === "ok") {
+        showToast(formatBoardImportToast(res.data));
+        if (res.data.pinned_immediately > 0 && activeBoardId !== null) {
+          await loadBoard(activeBoardId, false);
+        }
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function handleBoardPaste() {
+    if (!isTauri) return;
+    errorMessage = null;
+    try {
+      const clipRes = await commands.inspectClipboard();
+      if (clipRes.status !== "ok") {
+        errorMessage = clipRes.error;
+        return;
+      }
+      if (clipRes.data.file_paths.length > 0) {
+        await importToBoard(clipRes.data.file_paths);
+        return;
+      }
+      if (clipRes.data.has_bitmap) {
+        const res = await commands.saveClipboardImageAndIndex(null, activeBoardId);
+        if (res.status === "ok") {
+          showToast(t.boardSavedClip);
+        } else {
+          errorMessage = res.error;
+        }
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function loadUnitDetailForSelection(card: CanvasCard | null) {
@@ -360,9 +438,34 @@
       creatingBoard = false;
       newBoardName = "";
       await loadBoard(res.data.id, true);
-      showToast(`Created ${res.data.name}`);
+      showToast(t.createdBoard(res.data.name));
     } else {
       errorMessage = res.error;
+    }
+  }
+
+  async function addFilesToBoard() {
+    if (!isTauri) {
+      showToast("Preview mode: file picker disabled");
+      return;
+    }
+    if (pickingFiles) return;
+    pickingFiles = true;
+    errorMessage = null;
+    try {
+      const res = await commands.pickFilesAndAdd(activeBoardId, lang);
+      if (res.status === "ok" && res.data) {
+        showToast(formatBoardImportToast(res.data));
+        if (res.data.pinned_immediately > 0 && activeBoardId !== null) {
+          await loadBoard(activeBoardId, false);
+        }
+      } else if (res.status === "error") {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      pickingFiles = false;
     }
   }
 
@@ -374,7 +477,7 @@
     const res = await commands.populateBoardFromIndex(activeBoardId, 1000);
     if (res.status === "ok") {
       await loadBoard(activeBoardId, true);
-      showToast(`Added ${res.data} indexed ${res.data === 1 ? "item" : "items"}`);
+      showToast(t.addedIndexedItems(res.data));
     } else {
       errorMessage = res.error;
     }
@@ -434,16 +537,46 @@
     engine = null;
   }
 
-  function openSpotlightWindow() {
+  async function openSpotlightWindow() {
     if (!isTauri) {
       window.location.href = "/";
       return;
     }
-    void commands.openSpotlight();
+    const res = await commands.openSpotlight();
+    if (res.status === "error") {
+      errorMessage = res.error;
+    }
+  }
+
+  function isEditableElement(el: Element | null): boolean {
+    if (!el) return false;
+    const tag = el.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      (el as HTMLElement).isContentEditable
+    );
   }
 
   function handleKeydown(ev: KeyboardEvent) {
-    if (creatingBoard) return;
+    if (ev.key.toLowerCase() === "q" && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      if (isTauri) {
+        destroyEngineSync();
+        void commands.quitApp();
+      }
+      return;
+    }
+
+    if (creatingBoard || isEditableElement(document.activeElement)) return;
+
+    if (ev.key.toLowerCase() === "v" && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      void handleBoardPaste();
+      return;
+    }
+
     if (ev.key === "Escape") {
       ev.preventDefault();
       if (selectedRect) {
@@ -480,7 +613,9 @@
 
     const route = parseRouteParams();
     let lastSelectedId: number | null = null;
-    let unlisten: (() => void) | null = null;
+    let unlistenBoard: (() => void) | null = null;
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenDrag: (() => void) | null = null;
 
     const initAsync = async () => {
       if (!stageEl) return;
@@ -547,7 +682,6 @@
             );
             await new Promise<void>((r) => requestAnimationFrame(() => r()));
           }
-          // Wait briefly for trailing texture decodes to settle and check peak VRAM.
           await new Promise((r) => setTimeout(r, 250));
           return engine.getTelemetry();
         },
@@ -570,23 +704,52 @@
         created.setCards(stressFixture.cards, true);
       } else {
         await loadBoard(route.boardId, true);
-        unlisten = await events.boardUpdatedEvent.listen((ev) => {
+        unlistenBoard = await events.boardUpdatedEvent.listen((ev) => {
           if (activeBoardId === null || ev.payload.board_id === activeBoardId) {
             void loadBoard(ev.payload.board_id, false);
           }
         });
+        unlistenProgress = await events.indexingProgressEvent.listen((ev) => {
+          progress = ev.payload;
+        });
+        try {
+          const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+          unlistenDrag = await getCurrentWebview().onDragDropEvent((ev) => {
+            if (ev.payload.type === "enter" || ev.payload.type === "over") {
+              isDraggingOver = true;
+            } else if (ev.payload.type === "leave") {
+              isDraggingOver = false;
+            } else if (ev.payload.type === "drop") {
+              isDraggingOver = false;
+              void importToBoard(ev.payload.paths);
+            }
+          });
+        } catch {
+          // ignore if drag-drop listener unavailable
+        }
       }
     };
 
     void initAsync();
 
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === "fovea-lang" && (ev.newValue === "en" || ev.newValue === "es")) {
+        lang = ev.newValue;
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    document.documentElement.lang = lang;
+
     window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("pagehide", handleBeforeUnload);
 
     return () => {
+      window.removeEventListener("storage", onStorage);
       window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("pagehide", handleBeforeUnload);
-      if (unlisten) unlisten();
+      if (unlistenBoard) unlistenBoard();
+      if (unlistenProgress) unlistenProgress();
+      if (unlistenDrag) unlistenDrag();
     };
   });
 
@@ -639,7 +802,7 @@
           <input
             class="new-board-input"
             type="text"
-            placeholder="Board name"
+            placeholder={t.boardNamePlaceholder}
             bind:value={newBoardName}
             onkeydown={(e) => {
               if (e.key === "Escape") {
@@ -648,16 +811,25 @@
               }
             }}
           />
-          <button type="submit" class="bar-btn">Create</button>
+          <button type="submit" class="bar-btn">{t.createBtn}</button>
         </form>
       {:else}
         <button type="button" class="bar-btn" onclick={() => (creatingBoard = true)}>
-          + Board
+          {t.newBoardBtn}
         </button>
       {/if}
 
+      <button
+        type="button"
+        class="primary-action"
+        disabled={pickingFiles}
+        onclick={() => void addFilesToBoard()}
+      >
+        {pickingFiles ? t.addFilesOpening : t.addFiles}
+      </button>
+
       <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
-        Populate
+        {t.addAllIndexed}
       </button>
     </div>
 
@@ -666,11 +838,11 @@
         <button type="button" class="seg-btn" onclick={() => engine?.setZoom(engine.getZoom() * 0.8)}>−</button>
         <button type="button" class="seg-btn zoom-readout" onclick={() => engine?.setZoom(1)}>{zoomPct}%</button>
         <button type="button" class="seg-btn" onclick={() => engine?.setZoom(engine.getZoom() * 1.25)}>+</button>
-        <button type="button" class="seg-btn" onclick={() => engine?.fitToBounds()}>Fit</button>
+        <button type="button" class="seg-btn" onclick={() => engine?.fitToBounds()}>{t.fitBtn}</button>
       </div>
 
-      <button type="button" class="bar-btn" onclick={openSpotlightWindow}>
-        Spotlight
+      <button type="button" class="bar-btn" onclick={() => void openSpotlightWindow()}>
+        {t.searchBtn}
       </button>
     </div>
   </header>
@@ -680,13 +852,21 @@
 
     {#if telemetry.totalCards === 0 && !telemetry.destroyed}
       <div class="canvas-empty">
-        <h2>Empty board</h2>
-        <p>
-          Pin results from Spotlight or populate this board with your indexed screenshots, diagrams, PDFs, and notes.
-        </p>
-        <button type="button" class="primary-action" onclick={() => void populateCurrentBoard()}>
-          Populate from index
-        </button>
+        <h2>{t.boardEmptyTitle}</h2>
+        <p>{t.boardEmptyBody}</p>
+        <div class="canvas-empty-actions">
+          <button
+            type="button"
+            class="primary-action"
+            disabled={pickingFiles}
+            onclick={() => void addFilesToBoard()}
+          >
+            {pickingFiles ? t.addFilesOpening : t.addFiles}
+          </button>
+          <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
+            {t.addAllFromLibrary}
+          </button>
+        </div>
       </div>
     {/if}
 
@@ -694,6 +874,7 @@
       <ActiveCardOverlay
         selection={selectedRect}
         detail={selectedDetail}
+        {lang}
         onOpen={() => void openSelected()}
         onCopy={() => void copySelected()}
         onReveal={() => void revealSelected()}
@@ -701,6 +882,15 @@
         onRemove={() => void removeSelected()}
         onClose={() => engine?.selectCard(null)}
       />
+    {/if}
+
+    {#if isDraggingOver}
+      <div class="drop-overlay" aria-live="polite">
+        <div class="drop-overlay-box">
+          <strong>{t.dropBoardTitle}</strong>
+          <span>{t.dropBoardSub}</span>
+        </div>
+      </div>
     {/if}
 
     {#if errorMessage}
@@ -711,16 +901,25 @@
   <footer class="status-footer">
     <div class="footer-left">
       <span>
-        {telemetry.totalCards} {telemetry.totalCards === 1 ? "card" : "cards"} · {telemetry.visibleCards} visible · LOD {telemetry.lodTier} ({telemetry.lodLabel}) · {vramMb.toFixed(1)} / {vramBudgetMb.toFixed(0)} MB VRAM
+        {telemetry.totalCards} {telemetry.totalCards === 1 ? t.cardSingular : t.cardPlural} · {telemetry.visibleCards} {t.visibleWord} · LOD {telemetry.lodTier} ({telemetry.lodLabel}) · {vramMb.toFixed(1)} / {vramBudgetMb.toFixed(0)} MB VRAM
       </span>
+      {#if progress?.active}
+        <span class="footer-indexing">
+          {t.boardIndexing(progress.queued, progress.current_file)}
+        </span>
+      {/if}
       {#if toast}
         <span class="footer-toast">{toast}</span>
       {/if}
     </div>
 
     <div class="footer-right">
-      <span class="footer-hints">Drag pan · Wheel zoom · Click inspect · 0 fit · Esc close</span>
-      <button type="button" class="theme-toggle" onclick={cycleTheme} title="Switch theme">
+      <span class="footer-hints">{t.boardHints}</span>
+      <div class="lang-toggle" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
+        <button type="button" class="lang-btn" aria-pressed={lang === "en"} onclick={() => setLang("en")}>EN</button>
+        <button type="button" class="lang-btn" aria-pressed={lang === "es"} onclick={() => setLang("es")}>ES</button>
+      </div>
+      <button type="button" class="theme-toggle" onclick={cycleTheme} title={t.themeToggleTitle}>
         {themeLabel(theme)}
       </button>
     </div>

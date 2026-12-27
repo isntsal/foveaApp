@@ -13,6 +13,42 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_SPACE_ID: &str = "siglip2-b-p16-256-fp16-v1";
 const RRF_K: f64 = 60.0;
 const BRANCH_LIMIT: usize = 100;
+const STRONG_TEXT_VEC_COS: f32 = 0.110;
+const MODERATE_TEXT_VEC_COS: f32 = 0.080;
+const MIN_TEXT_VEC_TAIL_RATIO: f32 = 1.35;
+const TEXT_VEC_REL_RATIO: f32 = 0.80;
+const MIN_IMG_VEC_COS: f32 = 0.30;
+const IMG_VEC_REL_RATIO: f32 = 0.72;
+
+fn is_common_stopword(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        // Spanish common stopwords
+        "el" | "la" | "los" | "las" | "un" | "una" | "unos" | "unas" | "de" | "del" | "en"
+            | "con" | "por" | "para" | "que" | "es" | "son" | "al" | "lo" | "su" | "sus" | "se"
+            | "me" | "te" | "mi" | "tu" | "no" | "si" | "como" | "pero" | "sin" | "sobre"
+            | "entre" | "esta" | "este" | "esto" | "estos" | "estas" | "ese" | "esa" | "eso"
+            | "hay" | "ser" | "mas" | "muy" | "ya" | "le" | "les" | "nos" | "fue"
+            // English common stopwords
+            | "the" | "and" | "for" | "with" | "that" | "this" | "from" | "are" | "was"
+            | "were" | "have" | "has" | "not" | "but" | "you" | "your" | "our" | "into"
+            | "about" | "just" | "can" | "all" | "any" | "its" | "they" | "them"
+    )
+}
+
+fn sanitize_fts_or_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| t.chars().count() >= 3 && !is_common_stopword(t))
+        .map(|t| format!("\"{}\"", t.replace('"', "")))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" OR "))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AssetInput {
@@ -169,11 +205,71 @@ impl MemexDb {
         let conn = Connection::open(&db_path)?;
         init_schema(&conn)?;
         let vector_store = VectorStore::open(data_dir.join("main.usearch"))?;
-        Ok(Self {
+        let db = Self {
             data_dir,
             conn,
             vector_store,
-        })
+        };
+        db.hydrate_missing_vectors()?;
+        Ok(db)
+    }
+
+    /// Ensures every active embedding in canonical SQLite `unit_embeddings` is
+    /// searchable after restart (even when `main.usearch` does not exist yet or
+    /// recent additions were only in RAM delta before exit).
+    fn hydrate_missing_vectors(&self) -> Result<(), DbError> {
+        let db_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM unit_embeddings e
+             JOIN units u ON u.id = e.unit_id
+             JOIN assets a ON a.id = u.asset_id
+             WHERE a.missing_since_ms IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let db_count = db_count.max(0) as usize;
+        let base_len = self.vector_store.base_len()?;
+
+        if db_count == 0 {
+            if base_len > 0 {
+                let _ = self.rebuild_vector_index()?;
+            }
+            return Ok(());
+        }
+
+        if base_len == 0 {
+            let _ = self.rebuild_vector_index()?;
+            return Ok(());
+        }
+
+        // Load any active unit_id missing from the mmap base view into RAM delta.
+        let mut stmt = self.conn.prepare(
+            "SELECT e.unit_id, e.vec_int8
+             FROM unit_embeddings e
+             JOIN units u ON u.id = e.unit_id
+             JOIN assets a ON a.id = u.asset_id
+             WHERE a.missing_since_ms IS NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut needs_compact = false;
+        for (uid, blob) in rows {
+            let uid_u64 = uid as u64;
+            if !self.vector_store.contains_in_base(uid_u64)? {
+                let vec_i8 = blob_to_i8_vec(&blob)?;
+                if self.vector_store.add(uid_u64, &vec_i8)? {
+                    needs_compact = true;
+                }
+            }
+        }
+        if needs_compact {
+            let _ = self.rebuild_vector_index()?;
+        }
+        Ok(())
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -210,6 +306,34 @@ impl MemexDb {
             |r| r.get(0),
         )?;
         Ok(id)
+    }
+
+    /// Registers a directory as a non-recursive file-reference root (`enabled = 0`)
+    /// so individually pasted/dropped files can be indexed in-place without moving
+    /// originals or auto-scanning unrelated sibling files. Never downgrades an
+    /// already-watched (`enabled = 1`) folder.
+    pub fn register_file_root(&self, path: &Path) -> Result<i64, DbError> {
+        let normalized = path.to_string_lossy().to_string();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO watched_roots(path, enabled) VALUES(?1, 0)",
+            params![normalized],
+        )?;
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM watched_roots WHERE path = ?1",
+            params![normalized],
+            |r| r.get(0),
+        )?;
+        Ok(id)
+    }
+
+    pub fn list_unit_ids_for_asset(&self, asset_id: i64) -> Result<Vec<i64>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM units WHERE asset_id = ?1 ORDER BY unit_index ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![asset_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(rows)
     }
 
     pub fn list_roots_with_counts(&self) -> Result<Vec<WatchedRootInfo>, DbError> {
@@ -273,7 +397,7 @@ impl MemexDb {
             |r| r.get(0),
         )?;
         let pending_jobs: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM ingest_jobs j JOIN assets a ON a.id = j.asset_id WHERE a.missing_since_ms IS NULL",
+            "SELECT COUNT(*) FROM ingest_jobs j JOIN assets a ON a.id = j.asset_id WHERE a.missing_since_ms IS NULL AND j.attempts < 5",
             [],
             |r| r.get(0),
         )?;
@@ -589,7 +713,7 @@ impl MemexDb {
         self.conn.execute(
             "INSERT INTO ingest_jobs(asset_id, priority, attempts, next_retry_ms)
              VALUES(?1, ?2, 0, 0)
-             ON CONFLICT(asset_id) DO UPDATE SET priority = excluded.priority, next_retry_ms = 0",
+             ON CONFLICT(asset_id) DO UPDATE SET priority = excluded.priority, attempts = 0, next_retry_ms = 0",
             params![asset_id, priority],
         )?;
         Ok(())
@@ -601,7 +725,7 @@ impl MemexDb {
              FROM ingest_jobs j
              JOIN assets a ON a.id = j.asset_id
              JOIN watched_roots r ON r.id = a.root_id
-             WHERE a.missing_since_ms IS NULL AND j.next_retry_ms <= ?1
+             WHERE a.missing_since_ms IS NULL AND j.attempts < 5 AND j.next_retry_ms <= ?1
              ORDER BY j.priority DESC, j.asset_id ASC
              LIMIT ?2",
         )?;
@@ -947,7 +1071,7 @@ impl MemexDb {
         if !hits.is_empty() {
             return Ok(hits);
         }
-        if let Some(or_q) = sanitize_fts_query(query, " OR ")
+        if let Some(or_q) = sanitize_fts_or_query(query)
             && or_q != and_q
         {
             return run(&or_q);
@@ -964,8 +1088,93 @@ impl MemexDb {
         limit: usize,
     ) -> Result<Vec<SearchHit>, DbError> {
         let lex_hits = self.lexical_search(query_text, filter)?;
-        let vec_hits = if let Some(qvec) = query_vec_i8 {
-            self.vector_store.search(qvec, BRANCH_LIMIT, None)?
+        let trimmed_q = query_text.trim();
+        let allow_vec = trimmed_q.is_empty() || trimmed_q.chars().any(|c| c.is_alphabetic());
+        let raw_vec_hits = if allow_vec {
+            if let Some(qvec) = query_vec_i8 {
+                self.vector_store.search(qvec, BRANCH_LIMIT, None)?
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        // Pre-filter vector candidates by active root/kind filter so similarity
+        // cutoffs are computed relative to the user's selected tab.
+        let mut eligible_vec_hits: Vec<(i64, f32)> = Vec::with_capacity(raw_vec_hits.len());
+        if !raw_vec_hits.is_empty() {
+            let mut check_stmt = self.conn.prepare_cached(
+                "SELECT a.root_id, a.kind
+                 FROM units u
+                 JOIN assets a ON a.id = u.asset_id
+                 WHERE u.id = ?1 AND a.missing_since_ms IS NULL",
+            )?;
+            for (uid_u64, dist) in raw_vec_hits {
+                let uid = uid_u64 as i64;
+                let meta: Option<(i64, String)> = check_stmt
+                    .query_row(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                let Some((rid, kind_s)) = meta else {
+                    continue;
+                };
+                if let Some(want_root) = filter.root_id
+                    && rid != want_root
+                {
+                    continue;
+                }
+                if let Some(want_kind) = filter.kind
+                    && str_to_kind(&kind_s) != want_kind
+                {
+                    continue;
+                }
+                let cos_sim = 1.0 - dist;
+                eligible_vec_hits.push((uid, cos_sim));
+            }
+        }
+
+        // Apply calibrated semantic similarity + statistical contrast filter so
+        // keyboard mash / unrelated Spanish or English phrases return 0 vector noise.
+        let vec_hits: Vec<(i64, f32)> = if let Some(&(_, best_cos)) = eligible_vec_hits.first() {
+            if query_text.trim().is_empty() {
+                if best_cos < MIN_IMG_VEC_COS {
+                    Vec::new()
+                } else {
+                    let cutoff = MIN_IMG_VEC_COS.max(best_cos * IMG_VEC_REL_RATIO);
+                    eligible_vec_hits
+                        .into_iter()
+                        .filter(|&(_, cos)| cos >= cutoff)
+                        .collect()
+                }
+            } else {
+                let n = eligible_vec_hits.len();
+                let passes_signal = if best_cos >= STRONG_TEXT_VEC_COS {
+                    true
+                } else if n >= 4 && best_cos >= MODERATE_TEXT_VEC_COS {
+                    // Scale-invariant contrast: compare top score against the median of the
+                    // top-K branch (index n/2, capped at 49). Works identically at 14 or 100k items.
+                    let tail_idx = (n / 2).min(49);
+                    let tail_cos = eligible_vec_hits[tail_idx].1.max(0.001);
+                    (best_cos / tail_cos) >= MIN_TEXT_VEC_TAIL_RATIO
+                } else {
+                    false
+                };
+
+                if !passes_signal {
+                    Vec::new()
+                } else {
+                    let floor = if best_cos >= STRONG_TEXT_VEC_COS {
+                        MODERATE_TEXT_VEC_COS
+                    } else {
+                        MODERATE_TEXT_VEC_COS * 0.9
+                    };
+                    let cutoff = floor.max(best_cos * TEXT_VEC_REL_RATIO);
+                    eligible_vec_hits
+                        .into_iter()
+                        .filter(|&(_, cos)| cos >= cutoff)
+                        .collect()
+                }
+            }
         } else {
             Vec::new()
         };
@@ -978,9 +1187,9 @@ impl MemexDb {
             entry.0 += 1.0 / (RRF_K + rank as f64);
             entry.2 = Some(rank);
         }
-        for (rank_idx, (uid_u64, _dist)) in vec_hits.into_iter().enumerate() {
+        for (rank_idx, (uid, _cos)) in vec_hits.into_iter().enumerate() {
             let rank = rank_idx + 1;
-            let entry = scores.entry(uid_u64 as i64).or_insert((0.0, None, None));
+            let entry = scores.entry(uid).or_insert((0.0, None, None));
             entry.0 += 1.0 / (RRF_K + rank as f64);
             entry.1 = Some(rank);
         }
@@ -1758,6 +1967,165 @@ mod tests {
         assert_eq!(db.get_board_detail(default_board.id)?.unwrap().nodes.len(), 1);
         db.delete_board(extra.id)?;
         assert_eq!(db.list_boards()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn file_root_preserves_watched_state_and_lists_asset_units()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let dir = tmp.path().join("loose");
+        fs::create_dir_all(&dir)?;
+
+        // Registering as file root starts with enabled = false.
+        let r1 = db.register_file_root(&dir)?;
+        let roots = db.list_roots_with_counts()?;
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].id, r1);
+        assert!(!roots[0].enabled);
+
+        // Upgrading to a full watched folder flips enabled = true on same id.
+        let r2 = db.register_root(&dir)?;
+        assert_eq!(r1, r2);
+        assert!(db.list_roots_with_counts()?[0].enabled);
+
+        // Subsequent file-root registration never downgrades enabled = true.
+        let r3 = db.register_file_root(&dir)?;
+        assert_eq!(r1, r3);
+        assert!(db.list_roots_with_counts()?[0].enabled);
+
+        let ReconcileOutcome::NeedsIngest { asset_id } = db.reconcile_or_upsert_asset(
+            &AssetInput {
+                root_id: r1,
+                rel_path: "multi.pdf".into(),
+                kind: AssetKind::Pdf,
+                volume_serial: 1,
+                file_id_128: [5u8; 16],
+                size_bytes: 2048,
+                mtime_ns: 100,
+                blake3_hash: [7u8; 32],
+            },
+        )?
+        else {
+            panic!("expected NeedsIngest");
+        };
+
+        let committed = db.commit_indexed_units(
+            asset_id,
+            None,
+            None,
+            Some(2),
+            None,
+            DEFAULT_SPACE_ID,
+            &[
+                CommitUnitInput {
+                    unit_index: 0,
+                    extracted_text: "page one".into(),
+                    thumb_key: None,
+                    vec_int8: None,
+                },
+                CommitUnitInput {
+                    unit_index: 1,
+                    extracted_text: "page two".into(),
+                    thumb_key: None,
+                    vec_int8: None,
+                },
+            ],
+        )?;
+        assert_eq!(db.list_unit_ids_for_asset(asset_id)?, committed);
+        Ok(())
+    }
+
+    #[test]
+    fn open_rehydrates_uncompacted_vectors_and_filters_noise()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let uid0;
+        {
+            let db = MemexDb::open(tmp.path())?;
+            let root_id = db.register_root(tmp.path())?;
+            let ReconcileOutcome::NeedsIngest { asset_id } = db.reconcile_or_upsert_asset(
+                &AssetInput {
+                    root_id,
+                    rel_path: "sunset.png".into(),
+                    kind: AssetKind::Image,
+                    volume_serial: 1,
+                    file_id_128: [1u8; 16],
+                    size_bytes: 500,
+                    mtime_ns: 1,
+                    blake3_hash: [2u8; 32],
+                },
+            )?
+            else {
+                panic!("expected NeedsIngest");
+            };
+            uid0 = db.commit_indexed_units(
+                asset_id,
+                Some(640),
+                Some(480),
+                None,
+                None,
+                DEFAULT_SPACE_ID,
+                &[CommitUnitInput {
+                    unit_index: 0,
+                    extracted_text: String::new(),
+                    thumb_key: Some("k_sun".into()),
+                    vec_int8: Some(unit_basis(0)),
+                }],
+            )?[0];
+            // Intentionally drop WITHOUT calling rebuild_vector_index()!
+        }
+
+        // Reopen from disk: MemexDb::open must hydrate from SQLite unit_embeddings.
+        let reopened = MemexDb::open(tmp.path())?;
+        let hits = reopened.search_hybrid("paisaje", Some(&unit_basis(0)), &SearchFilter::default(), 10)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].unit_id, uid0);
+
+        // Orthogonal unrelated query vector must return 0 hits!
+        let noise = reopened.search_hybrid("unrelated", Some(&unit_basis(99)), &SearchFilter::default(), 10)?;
+        assert!(noise.is_empty());
+
+        // Purely numeric queries stay strictly lexical/OCR and never leak visual matches.
+        let numeric_noise = reopened.search_hybrid("9876543219", Some(&unit_basis(0)), &SearchFilter::default(), 10)?;
+        assert!(numeric_noise.is_empty());
+
+        // Spanish stopword-heavy nonsense must NOT trigger false lexical OR matches.
+        let root_id2 = reopened.register_root(tmp.path())?;
+        let ReconcileOutcome::NeedsIngest { asset_id: a_es } = reopened.reconcile_or_upsert_asset(
+            &AssetInput {
+                root_id: root_id2,
+                rel_path: "captura_es.png".into(),
+                kind: AssetKind::Image,
+                volume_serial: 1,
+                file_id_128: [9u8; 16],
+                size_bytes: 600,
+                mtime_ns: 2,
+                blake3_hash: [8u8; 32],
+            },
+        )?
+        else {
+            panic!("expected NeedsIngest");
+        };
+        reopened.commit_indexed_units(
+            a_es,
+            Some(640),
+            Some(480),
+            None,
+            None,
+            DEFAULT_SPACE_ID,
+            &[CommitUnitInput {
+                unit_index: 0,
+                extracted_text: "Nuevo chat con la IA de la página en español".into(),
+                thumb_key: Some("k_es".into()),
+                vec_int8: None,
+            }],
+        )?;
+        let bogus_es = reopened.search_hybrid("el perro de la luna", None, &SearchFilter::default(), 10)?;
+        assert!(bogus_es.is_empty());
+        let valid_es = reopened.search_hybrid("nuevo chat", None, &SearchFilter::default(), 10)?;
+        assert_eq!(valid_es.len(), 1);
         Ok(())
     }
 }

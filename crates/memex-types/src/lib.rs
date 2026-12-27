@@ -220,6 +220,22 @@ pub struct WatchedRootInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct ClipboardInspection {
+    pub file_paths: Vec<String>,
+    pub has_bitmap: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct ImportPathsResult {
+    pub folders_added: u32,
+    pub files_queued: u32,
+    pub files_already_indexed: u32,
+    pub unsupported_skipped: u32,
+    pub pinned_immediately: u32,
+    pub pending_pin_assets: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
     pub elapsed_ms: f64,

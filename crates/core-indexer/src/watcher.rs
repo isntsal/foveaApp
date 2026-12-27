@@ -17,6 +17,31 @@ fn normalize_rel(root: &Path, full: &Path) -> Option<String> {
     Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
+fn should_skip_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        ".git"
+            | "node_modules"
+            | "target"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | "$recycle.bin"
+            | "system volume information"
+            | ".hg"
+            | ".svn"
+    )
+}
+
+pub fn collect_supported_files_in_dir(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    collect_supported_files(dir, &mut out);
+    out
+}
+
 fn collect_supported_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -24,11 +49,44 @@ fn collect_supported_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_supported_files(&path, out);
+            if !should_skip_dir(&path) {
+                collect_supported_files(&path, out);
+            }
         } else if path.is_file() && classify_kind(&path).is_some() {
             out.push(path);
         }
     }
+}
+
+/// Reconcile a single supported file under `root_path` in-place (Zero-Lock-In).
+/// Returns `Ok(None)` if the file extension is unsupported or outside `root_path`.
+pub fn reconcile_single_file(
+    db: &MemexDb,
+    root_id: i64,
+    root_path: &Path,
+    full_path: &Path,
+) -> Result<Option<ReconcileOutcome>, IndexerError> {
+    if !full_path.is_file() {
+        return Ok(None);
+    }
+    let Some(kind) = classify_kind(full_path) else {
+        return Ok(None);
+    };
+    let Some(rel_path) = normalize_rel(root_path, full_path) else {
+        return Ok(None);
+    };
+    let id = read_file_identity_with_retry(full_path)?;
+    let outcome = db.reconcile_or_upsert_asset(&AssetInput {
+        root_id,
+        rel_path,
+        kind,
+        volume_serial: id.volume_serial,
+        file_id_128: id.file_id_128,
+        size_bytes: id.size_bytes,
+        mtime_ns: id.mtime_ns,
+        blake3_hash: id.blake3_hash,
+    })?;
+    Ok(Some(outcome))
 }
 
 /// Full differential scan used at initial root attach and whenever NTFS emits `need_rescan()`.
@@ -167,4 +225,42 @@ pub fn start_watcher(
         .watch(root_path, RecursiveMode::Recursive)
         .map_err(|e| IndexerError::Watch(e.to_string()))?;
     Ok((debouncer, rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn collector_skips_noisy_dirs_and_single_file_reconcile_is_targeted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let data = tmp.path().join("data");
+        let docs = tmp.path().join("docs");
+        fs::create_dir_all(docs.join("node_modules"))?;
+        fs::create_dir_all(docs.join(".git"))?;
+        fs::create_dir_all(docs.join("notes"))?;
+
+        let keep_a = docs.join("notes").join("a.md");
+        let keep_b = docs.join("notes").join("b.md");
+        fs::write(&keep_a, b"alpha")?;
+        fs::write(&keep_b, b"beta")?;
+        fs::write(docs.join("node_modules").join("ignored.js"), b"x")?;
+        fs::write(docs.join(".git").join("ignored.txt"), b"y")?;
+
+        let collected = collect_supported_files_in_dir(&docs);
+        assert_eq!(collected.len(), 2);
+
+        let db = MemexDb::open(&data)?;
+        let root_id = db.register_file_root(&docs.join("notes"))?;
+        let out = reconcile_single_file(&db, root_id, &docs.join("notes"), &keep_a)?;
+        assert!(matches!(out, Some(ReconcileOutcome::NeedsIngest { .. })));
+
+        // Only `a.md` was registered; sibling `b.md` was NOT auto-ingested.
+        let (total_assets, _, pending) = db.stats_counts()?;
+        assert_eq!(total_assets, 1);
+        assert_eq!(pending, 1);
+        Ok(())
+    }
 }

@@ -5474,6 +5474,7 @@ dependencies = [
  "tauri-specta",
  "thiserror 2.0.24",
  "tokio",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
