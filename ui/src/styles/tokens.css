@@ -1,71 +1,101 @@
+@font-face {
+  font-family: "Fovea Serif";
+  src: url("../assets/fonts/newsreader-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
+  --font-serif: "Fovea Serif", "Georgia", "Cambria", serif;
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
 
-  /* Strict 3-size scale — zero sub-13px text above the fold */
+  /* Strict editorial scale — zero sub-13px text above the fold */
+  --text-display: 1.5rem;
   --text-input: 1.0625rem;
   --text-base: 0.9375rem;
   --text-sm: 0.8125rem;
 
-  --radius: 3px;
+  --radius: 2px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Archival Paper (default theme) */
-  --bg: #f3f1ec;
-  --surface: #faf9f6;
-  --surface-subtle: #eae6dd;
-  --border: #d9d4c8;
+  /* Cotton Rag & Coachwork Enamel (default light theme) */
+  --bg: #efeae0;
+  --surface: #faf8f3;
+  --surface-subtle: #e5dfd3;
+  --border: #cfc8b8;
+  --border-strong: #9f9888;
   --ink: #171816;
-  --ink-muted: #58564f;
-  --accent: #1f5e4b;
-  --accent-hover: #17493a;
-  --accent-tint: rgba(31, 94, 75, 0.09);
-  --on-accent: #faf9f6;
-  --error: #9b2c2c;
+  --ink-muted: #525049;
+  --accent: #1b5e49;
+  --accent-hover: #144938;
+  --accent-tint: rgba(27, 94, 73, 0.09);
+  --on-accent: #faf8f3;
+  --lacquer-amber: #8a5e14;
+  --lacquer-amber-bg: rgba(184, 134, 45, 0.24);
+  --lacquer-cobalt: #234e68;
+  --lacquer-cobalt-bg: rgba(35, 78, 104, 0.11);
+  --error: #9e3329;
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] {
-    --bg: #141513;
-    --surface: #1b1d1a;
-    --surface-subtle: #232622;
-    --border: #2d312b;
-    --ink: #eceae4;
-    --ink-muted: #9c9990;
+    --bg: #121514;
+    --surface: #191d1b;
+    --surface-subtle: #222825;
+    --border: #2e3531;
+    --border-strong: #49524d;
+    --ink: #ede8dd;
+    --ink-muted: #9e9b91;
     --accent: #4ca98a;
-    --accent-hover: #60be9e;
+    --accent-hover: #62be9f;
     --accent-tint: rgba(76, 169, 138, 0.14);
     --on-accent: #101311;
-    --error: #d96868;
+    --lacquer-amber: #e2b45e;
+    --lacquer-amber-bg: rgba(212, 162, 66, 0.26);
+    --lacquer-cobalt: #7db4d4;
+    --lacquer-cobalt-bg: rgba(91, 155, 194, 0.18);
+    --error: #df6d64;
   }
 }
 
 :root[data-theme="charcoal"] {
-  --bg: #141513;
-  --surface: #1b1d1a;
-  --surface-subtle: #232622;
-  --border: #2d312b;
-  --ink: #eceae4;
-  --ink-muted: #9c9990;
+  --bg: #121514;
+  --surface: #191d1b;
+  --surface-subtle: #222825;
+  --border: #2e3531;
+  --border-strong: #49524d;
+  --ink: #ede8dd;
+  --ink-muted: #9e9b91;
   --accent: #4ca98a;
-  --accent-hover: #60be9e;
+  --accent-hover: #62be9f;
   --accent-tint: rgba(76, 169, 138, 0.14);
   --on-accent: #101311;
-  --error: #d96868;
+  --lacquer-amber: #e2b45e;
+  --lacquer-amber-bg: rgba(212, 162, 66, 0.26);
+  --lacquer-cobalt: #7db4d4;
+  --lacquer-cobalt-bg: rgba(91, 155, 194, 0.18);
+  --error: #df6d64;
 }
 
 :root[data-theme="paper"] {
-  --bg: #f3f1ec;
-  --surface: #faf9f6;
-  --surface-subtle: #eae6dd;
-  --border: #d9d4c8;
+  --bg: #efeae0;
+  --surface: #faf8f3;
+  --surface-subtle: #e5dfd3;
+  --border: #cfc8b8;
+  --border-strong: #9f9888;
   --ink: #171816;
-  --ink-muted: #58564f;
-  --accent: #1f5e4b;
-  --accent-hover: #17493a;
-  --accent-tint: rgba(31, 94, 75, 0.09);
-  --on-accent: #faf9f6;
-  --error: #9b2c2c;
+  --ink-muted: #525049;
+  --accent: #1b5e49;
+  --accent-hover: #144938;
+  --accent-tint: rgba(27, 94, 73, 0.09);
+  --on-accent: #faf8f3;
+  --lacquer-amber: #8a5e14;
+  --lacquer-amber-bg: rgba(184, 134, 45, 0.24);
+  --lacquer-cobalt: #234e68;
+  --lacquer-cobalt-bg: rgba(35, 78, 104, 0.11);
+  --error: #9e3329;
 }
 
 *,
@@ -88,6 +118,30 @@ body,
   font-size: var(--text-base);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Mid-Century letterpress double rule & warm ink highlight */
+.double-rule {
+  width: 100%;
+  height: 5px;
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.ocr-mark {
+  background: var(--lacquer-amber-bg);
+  color: var(--ink);
+  padding: 0 2px;
+  border-radius: 1px;
+}
+
+/* User imagery MUST always keep true RGB fidelity */
+.plate-frame img,
+.preview-media img,
+.quicklook-frame img,
+.list-thumb-frame img {
+  filter: none !important;
 }
 
 .lang-toggle {

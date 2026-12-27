@@ -109,27 +109,27 @@
       },
       {
         id: "ocr_det",
-        filename: "pp-ocrv5_mobile_det.onnx",
-        role: "OCR detector (PP-OCRv5)",
-        size_bytes: 4_820_000,
+        filename: "pp-ocrv6_small_det.onnx",
+        role: "OCR detector (PP-OCRv6 Small)",
+        size_bytes: 9_880_512,
         downloaded_bytes: 0,
         present: false,
         verified: false,
       },
       {
         id: "ocr_rec",
-        filename: "latin_pp-ocrv5_mobile_rec.onnx",
-        role: "OCR recognizer (Latin EN/ES)",
-        size_bytes: 8_070_000,
+        filename: "pp-ocrv6_small_rec.onnx",
+        role: "OCR recognizer (PP-OCRv6 Small EN/ES)",
+        size_bytes: 21_159_378,
         downloaded_bytes: 0,
         present: false,
         verified: false,
       },
       {
         id: "ocr_dict",
-        filename: "ppocrv5_latin_dict.txt",
-        role: "OCR character table",
-        size_bytes: 30_000,
+        filename: "ppocrv6_dict.txt",
+        role: "OCR character table (PP-OCRv6 50 langs)",
+        size_bytes: 74_947,
         downloaded_bytes: 0,
         present: false,
         verified: false,
@@ -283,6 +283,7 @@
       <div class="setup-intro">
         <h1 class="setup-title">{t.setupTitle}</h1>
         <p class="setup-subtitle">{t.setupSubtitle}</p>
+        <div class="double-rule setup-rule" aria-hidden="true"></div>
       </div>
 
       <div class="progress-block">
@@ -333,6 +334,24 @@
           </button>
         {/if}
         <span class="source-note">{t.setupSource} {manifestUrl}</span>
+      </div>
+
+      <div class="setup-pillars" role="list">
+        <div class="setup-pillar" role="listitem">
+          <span class="pillar-num">01</span>
+          <strong class="pillar-title">{t.setupCol1Title}</strong>
+          <p class="pillar-body">{t.setupCol1Body}</p>
+        </div>
+        <div class="setup-pillar" role="listitem">
+          <span class="pillar-num">02</span>
+          <strong class="pillar-title">{t.setupCol2Title}</strong>
+          <p class="pillar-body">{t.setupCol2Body}</p>
+        </div>
+        <div class="setup-pillar" role="listitem">
+          <span class="pillar-num">03</span>
+          <strong class="pillar-title">{t.setupCol3Title}</strong>
+          <p class="pillar-body">{t.setupCol3Body}</p>
+        </div>
       </div>
     </section>
   </main>
