@@ -81,6 +81,26 @@ pub fn export_bindings(builder: &Builder<tauri::Wry>, out_path: &Path) {
         .expect("failed to export tauri-specta TypeScript bindings");
 }
 
+fn center_window_on_cursor_monitor(app: &AppHandle, win: &tauri::WebviewWindow) {
+    let Ok(cursor) = app.cursor_position() else {
+        return;
+    };
+    let Ok(Some(monitor)) = app.monitor_from_point(cursor.x, cursor.y) else {
+        return;
+    };
+    let work = monitor.work_area();
+    let size = win
+        .outer_size()
+        .unwrap_or(tauri::PhysicalSize::new(940, 620));
+    let max_dx = (work.size.width as i32 - size.width as i32).max(0);
+    let max_dy = (work.size.height as i32 - size.height as i32).max(0);
+    let target_x = work.position.x + (max_dx / 2);
+    let target_y = work.position.y + (max_dy / 2);
+    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+        target_x, target_y,
+    )));
+}
+
 /// Must only be called from `setup()` or a background thread / async command — NEVER
 /// from a synchronous command or OS event handler (deadlocks WebView2 on Windows).
 pub fn show_spotlight_blocking(app: &AppHandle) -> Result<(), String> {
@@ -91,13 +111,14 @@ pub fn show_spotlight_blocking(app: &AppHandle) -> Result<(), String> {
         .map_err(|_| "window lock poisoned".to_string())?;
 
     if let Some(win) = app.get_webview_window("spotlight") {
+        center_window_on_cursor_monitor(app, &win);
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(app, "spotlight", WebviewUrl::App("index.html".into()))
+    let win = WebviewWindowBuilder::new(app, "spotlight", WebviewUrl::App("index.html".into()))
         .title("Fovea")
         .inner_size(940.0, 620.0)
         .min_inner_size(680.0, 460.0)
@@ -106,6 +127,7 @@ pub fn show_spotlight_blocking(app: &AppHandle) -> Result<(), String> {
         .focused(true)
         .build()
         .map_err(|e| format!("failed to open Spotlight window: {e}"))?;
+    center_window_on_cursor_monitor(app, &win);
     Ok(())
 }
 
@@ -167,6 +189,7 @@ pub fn toggle_spotlight_async(app: AppHandle) {
             if win.is_focused().unwrap_or(false) {
                 let _ = win.close();
             } else {
+                center_window_on_cursor_monitor(&app, &win);
                 let _ = win.unminimize();
                 let _ = win.show();
                 let _ = win.set_focus();
