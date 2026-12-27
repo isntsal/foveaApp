@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { commands, events } from "../bindings";
+  import BrandMark from "../components/BrandMark.svelte";
   import {
     formatShortcutLabel,
     loadSavedLang,
@@ -1179,13 +1180,7 @@
   <header class="masthead">
     <div class="search-row">
       <div class="brand-lockup" aria-hidden="true">
-        <svg class="brand-mark" viewBox="0 0 32 32">
-          <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
-          <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
-          <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
-          <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
-          <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
-        </svg>
+        <BrandMark />
         <span class="brand-name">Fovea</span>
       </div>
 
@@ -1405,13 +1400,7 @@
         <div class="empty-state">
           {#if totalUnits === 0}
             <div class="empty-hero">
-              <svg class="empty-mark" viewBox="0 0 32 32" aria-hidden="true">
-                <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
-                <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
-                <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
-                <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
-                <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
-              </svg>
+              <BrandMark className="empty-mark" />
               <h2>{t.emptyLibraryTitle}</h2>
               <p>{t.emptyLibraryBody}</p>
               <div class="empty-actions">

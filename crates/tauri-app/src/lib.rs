@@ -216,6 +216,54 @@ pub fn quit_fovea(app: &AppHandle) {
     app.exit(0);
 }
 
+const TRAY_ICON_DARK_PNG: &[u8] = include_bytes!("../icons/tray-icon-dark.png");
+const TRAY_ICON_LIGHT_PNG: &[u8] = include_bytes!("../icons/tray-icon-light.png");
+
+#[cfg(windows)]
+fn is_windows_taskbar_light() -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let value_name: Vec<u16> = "SystemUsesLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut data_len = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut data_len,
+        )
+    };
+    status == ERROR_SUCCESS && data == 1
+}
+
+#[cfg(not(windows))]
+fn is_windows_taskbar_light() -> bool {
+    false
+}
+
+fn load_tray_icon(app: &tauri::App) -> Option<tauri::image::Image<'static>> {
+    let bytes = if is_windows_taskbar_light() {
+        TRAY_ICON_LIGHT_PNG
+    } else {
+        TRAY_ICON_DARK_PNG
+    };
+    tauri::image::Image::from_bytes(bytes)
+        .map(tauri::image::Image::to_owned)
+        .ok()
+        .or_else(|| {
+            app.default_window_icon()
+                .map(|img| tauri::image::Image::to_owned(img.clone()))
+        })
+}
+
 pub fn run() {
     let start_in_tray = std::env::args().any(|a| a == "--tray");
     let start_canvas = std::env::args().any(|a| a == "--canvas");
@@ -283,7 +331,7 @@ pub fn run() {
                         toggle_spotlight_async(tray.app_handle().clone());
                     }
                 });
-            if let Some(icon) = app.default_window_icon().cloned() {
+            if let Some(icon) = load_tray_icon(app) {
                 tray = tray.icon(icon);
             }
             tray.build(app)?;
@@ -414,5 +462,44 @@ mod tests {
             let _ = std::fs::create_dir_all(parent);
         }
         export_bindings(&specta_builder(), &out);
+    }
+
+    #[test]
+    fn brand_and_tray_icons_are_valid() {
+        for (label, bytes) in [("dark", TRAY_ICON_DARK_PNG), ("light", TRAY_ICON_LIGHT_PNG)] {
+            let img = tauri::image::Image::from_bytes(bytes)
+                .unwrap_or_else(|e| panic!("failed to decode {label} tray icon: {e}"));
+            assert_eq!(img.width(), 64, "{label} tray width");
+            assert_eq!(img.height(), 64, "{label} tray height");
+            let rgba = img.rgba();
+            assert_eq!(rgba[3], 0, "{label} tray corner (0,0) must be transparent");
+            let center_alpha = rgba[((32 * 64) + 32) * 4 + 3];
+            assert_eq!(
+                center_alpha, 255,
+                "{label} tray iris center (32,32) must be opaque"
+            );
+        }
+
+        let icons_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("icons");
+        let ico_bytes =
+            std::fs::read(icons_dir.join("icon.ico")).expect("icon.ico must exist and be readable");
+        assert!(ico_bytes.len() > 6, "icon.ico too short");
+        assert_eq!(
+            &ico_bytes[0..6],
+            &[0, 0, 1, 0, 7, 0],
+            "icon.ico must contain 7 layers (16, 24, 32, 48, 64, 128, 256)"
+        );
+
+        for (file, expected_dim) in [
+            ("32x32.png", 32u32),
+            ("128x128.png", 128u32),
+            ("128x128@2x.png", 256u32),
+            ("icon.png", 512u32),
+        ] {
+            let opened = image::open(icons_dir.join(file))
+                .unwrap_or_else(|e| panic!("failed to open {file}: {e}"));
+            assert_eq!(opened.width(), expected_dim, "{file} width");
+            assert_eq!(opened.height(), expected_dim, "{file} height");
+        }
     }
 }

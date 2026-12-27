@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { commands, events } from "../bindings";
+  import BrandMark from "../components/BrandMark.svelte";
   import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
   import {
     applyThemeChoice,
@@ -987,13 +988,7 @@
 <div class="canvas-shell">
   <header class="canvas-bar">
     <div class="bar-left">
-      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-        <rect x="6" y="4" width="19" height="14" fill="var(--border-strong)" />
-        <rect x="4" y="8" width="19" height="15" fill="var(--bg-surface)" stroke="var(--ink)" stroke-width="1.5" />
-        <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
-        <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
-        <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
-      </svg>
+      <BrandMark />
 
       <div class="board-menu-wrap">
         <button
