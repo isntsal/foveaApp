@@ -37,8 +37,8 @@
     }
   });
 
-  const PANEL_W = 308;
-  const MARGIN = 12;
+  const PANEL_W = 312;
+  const MARGIN = 14;
   let panelH = $state(340);
 
   const pos = $derived.by(() => {
@@ -118,8 +118,6 @@
     </button>
   </div>
 
-  <div class="double-rule" aria-hidden="true"></div>
-
   <div class="overlay-colophon">
     <div class="overlay-cell">
       <span class="overlay-cell-label">{t.colBoardFormat}</span>
@@ -152,7 +150,7 @@
 
   <div class="overlay-actions">
     <button type="button" class="primary-action" onclick={onOpen}>
-      {selection.card.kind === "pdf" ? t.openPage(selection.card.unitIndex + 1) : t.open}
+      {selection.card.kind === "pdf" ? t.openPage(selection.card.unitIndex + 1) : t.open}<span class="btn-hint" aria-hidden="true">↵</span>
     </button>
     <button type="button" class="text-action" onclick={onCopy}>{t.copy}</button>
     <button type="button" class="text-action" onclick={onReveal}>{t.reveal}</button>

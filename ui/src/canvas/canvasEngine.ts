@@ -30,10 +30,12 @@ const MIN_ZOOM = 0.06;
 const MAX_ZOOM = 3.0;
 const LOD1_THRESHOLD = 0.25;
 const LOD2_THRESHOLD = 0.85;
-const CAPTION_BAR_H = 26;
-const MAT_PAD = 6;
+const CAPTION_BAR_H = 28;
+const MAT_PAD = 7;
 const DOT_GRID_SIZE = 32;
 const DOT_GRID_VRAM_BYTES = DOT_GRID_SIZE * DOT_GRID_SIZE * 4;
+const SHADOW_TEX_SIZE = 64;
+const SHADOW_VRAM_BYTES = SHADOW_TEX_SIZE * SHADOW_TEX_SIZE * 4;
 const FRAME_SAMPLES = 90;
 const FONT_NAME = "FoveaEditorial";
 
@@ -60,6 +62,7 @@ function percentile(sorted: number[], p: number): number {
 
 class CardSlot {
   readonly root = new Container();
+  readonly shadow: Sprite;
   readonly frame = new Sprite(Texture.WHITE);
   readonly plate = new Sprite(Texture.WHITE);
   readonly mediaBg = new Sprite(Texture.WHITE);
@@ -77,8 +80,12 @@ class CardSlot {
   lastKind = "";
   lastHasNote = false;
 
-  constructor() {
+  constructor(shadowTexture: Texture) {
+    this.shadow = new Sprite(shadowTexture);
+    this.shadow.tint = 0x000000;
+    this.shadow.visible = false;
     this.root.addChild(
+      this.shadow,
       this.frame,
       this.plate,
       this.mediaBg,
@@ -144,6 +151,8 @@ export class SpatialCanvasEngine {
   private readonly marqueeEdges: Sprite[] = [];
   private dotGrid: TilingSprite | null = null;
   private dotGridTexture: Texture | null = null;
+  private shadowTexture: Texture | null = null;
+  private hoveredCardId: number | null = null;
   private readonly textureCache: TextureCache<Texture>;
 
   private readonly freeSlots: CardSlot[] = [];
@@ -256,7 +265,7 @@ export class SpatialCanvasEngine {
     BitmapFont.install({
       name: FONT_NAME,
       style: {
-        fontFamily: "Cascadia Mono, Consolas, ui-monospace, monospace",
+        fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, sans-serif",
         fontSize: 13,
         fill: "#ffffff",
       },
@@ -269,6 +278,27 @@ export class SpatialCanvasEngine {
       ],
     });
     this.fontInstalled = true;
+
+    // Shared 64x64 soft rounded shadow texture (16 KB VRAM total across all cards).
+    const shadowCanvas = document.createElement("canvas");
+    shadowCanvas.width = SHADOW_TEX_SIZE;
+    shadowCanvas.height = SHADOW_TEX_SIZE;
+    const sctx = shadowCanvas.getContext("2d");
+    if (sctx) {
+      sctx.clearRect(0, 0, SHADOW_TEX_SIZE, SHADOW_TEX_SIZE);
+      sctx.shadowColor = "rgba(0, 0, 0, 1)";
+      sctx.shadowBlur = 10;
+      sctx.fillStyle = "rgba(0, 0, 0, 0.9)";
+      sctx.beginPath();
+      sctx.roundRect(12, 12, SHADOW_TEX_SIZE - 24, SHADOW_TEX_SIZE - 24, 4);
+      sctx.fill();
+    }
+    const shadowSrc = new ImageSource({
+      resource: shadowCanvas,
+      autoGenerateMipmaps: false,
+      scaleMode: "linear",
+    });
+    this.shadowTexture = new Texture({ source: shadowSrc });
 
     // 32x32 editorial dot grid tile (4 KB VRAM total, single TilingSprite behind world).
     const dotCanvas = document.createElement("canvas");
@@ -516,6 +546,7 @@ export class SpatialCanvasEngine {
       vramPeakBytes: cacheStats.peakBytes,
       vramBudgetBytes: cacheStats.budgetBytes,
       dotGridVramBytes: this.dotGridTexture ? DOT_GRID_VRAM_BYTES : 0,
+      shadowVramBytes: this.shadowTexture ? SHADOW_VRAM_BYTES : 0,
       cachedTextures: cacheStats.cachedCount,
       evictionCount: cacheStats.evictionCount,
       inFlightLoads: cacheStats.inFlightCount,
@@ -564,6 +595,11 @@ export class SpatialCanvasEngine {
       this.dotGridTexture.source.unload();
       this.dotGridTexture.destroy(true);
       this.dotGridTexture = null;
+    }
+    if (this.shadowTexture) {
+      this.shadowTexture.source.unload();
+      this.shadowTexture.destroy(true);
+      this.shadowTexture = null;
     }
 
     if (this.fontInstalled) {
@@ -709,13 +745,23 @@ export class SpatialCanvasEngine {
         this.world.addChild(slot.root);
       }
       slot.cardId = card.id;
-      slot.root.position.set(card.x, card.y);
-
       const isSelected = this.selectedCardIds.has(card.id) || card.id === this.selectedCardId;
+      const isHovered = this.hoveredCardId === card.id;
+      const isDraggingThis =
+        this.draggingMode === "card" &&
+        (this.dragCard?.id === card.id || this.dragMultiOrigins.has(card.id));
+
+      const liftY = isDraggingThis ? -3 : isHovered && !isSelected ? -1.5 : 0;
+      slot.root.position.set(card.x, card.y + liftY);
+
       const bw = isSelected ? selBorderPx : borderPx;
-      const frameColor = isSelected ? this.palette.accent : this.palette.border;
+      const frameColor = isSelected
+        ? this.palette.accent
+        : isHovered
+          ? this.palette.borderStrong
+          : this.palette.border;
       const dominantColor =
-        card.dominantRgb !== null ? card.dominantRgb & 0xffffff : this.palette.surfaceSubtle;
+        card.dominantRgb !== null ? card.dominantRgb & 0xffffff : this.palette.surfaceTint;
 
       slot.frame.position.set(-bw, -bw);
       slot.frame.width = card.w + bw * 2;
@@ -723,8 +769,9 @@ export class SpatialCanvasEngine {
       slot.frame.tint = frameColor;
 
       if (lod.tier === 0) {
-        // LOD 0: pure color block with 0 MB textures.
+        // LOD 0: pure color block with 0 MB textures and no shadows.
         this.unbindSlotKey(slot);
+        slot.shadow.visible = false;
         slot.plate.visible = true;
         slot.plate.position.set(0, 0);
         slot.plate.width = card.w;
@@ -738,7 +785,27 @@ export class SpatialCanvasEngine {
         continue;
       }
 
-      // LOD 1 (256px) and LOD 2 (640px) Mid-Century passe-partout plate (0 extra VRAM).
+      // Tactile WebGL2 soft drop shadow (3 elevation levels: rest, hover, selected/dragging).
+      slot.shadow.visible = true;
+      const shadowSpread = isDraggingThis || isSelected ? 18 : isHovered ? 14 : 10;
+      const shadowOffsetY = isDraggingThis || isSelected ? 9 : isHovered ? 6 : 3;
+      const shadowAlpha = this.palette.isDark
+        ? isDraggingThis || isSelected
+          ? 0.72
+          : isHovered
+            ? 0.56
+            : 0.42
+        : isDraggingThis || isSelected
+          ? 0.28
+          : isHovered
+            ? 0.20
+            : 0.13;
+      slot.shadow.position.set(-shadowSpread, -shadowSpread + shadowOffsetY);
+      slot.shadow.width = card.w + shadowSpread * 2;
+      slot.shadow.height = card.h + shadowSpread * 2;
+      slot.shadow.alpha = shadowAlpha;
+
+      // LOD 1 (256px) and LOD 2 (640px) tactile plate (clean surface tint, zero harsh inner boxes).
       const hasNote = Boolean(card.note && card.note.trim());
       const mediaX = MAT_PAD;
       const mediaY = MAT_PAD;
@@ -756,23 +823,16 @@ export class SpatialCanvasEngine {
       slot.mediaBg.position.set(mediaX, mediaY);
       slot.mediaBg.width = mediaW;
       slot.mediaBg.height = mediaH;
-      slot.mediaBg.tint =
-        card.kind === "text"
-          ? this.palette.surface
-          : this.palette.surfaceSubtle;
+      slot.mediaBg.tint = this.palette.surfaceTint;
 
-      slot.divider.visible = true;
-      slot.divider.position.set(MAT_PAD, dividerY);
-      slot.divider.width = mediaW;
-      slot.divider.height = Math.max(1, borderPx * 0.75);
-      slot.divider.tint = this.palette.border;
+      slot.divider.visible = false;
 
       if (hasNote) {
         slot.noteBadge.visible = true;
-        slot.noteBadge.position.set(card.w - MAT_PAD - 7, dividerY + 10);
+        slot.noteBadge.position.set(card.w - MAT_PAD - 8, dividerY + 11);
         slot.noteBadge.width = 6;
         slot.noteBadge.height = 6;
-        slot.noteBadge.tint = this.palette.lacquerAmber;
+        slot.noteBadge.tint = this.palette.accent;
       } else {
         slot.noteBadge.visible = false;
       }
@@ -783,7 +843,7 @@ export class SpatialCanvasEngine {
         slot.lastHasNote !== hasNote
       ) {
         const usableW = card.w - MAT_PAD * 2 - (hasNote ? 18 : 6);
-        const maxChars = Math.max(8, Math.floor(usableW / 8.1));
+        const maxChars = Math.max(8, Math.floor(usableW / 7.2));
         const suffix = card.kind === "pdf" ? ` p.${card.unitIndex + 1}` : "";
         slot.caption.text = truncateLabel(card.title, Math.max(4, maxChars - suffix.length)) + suffix;
         slot.lastTitle = card.title;
@@ -793,7 +853,7 @@ export class SpatialCanvasEngine {
         slot.lastHasNote = hasNote;
       }
       slot.caption.visible = true;
-      slot.caption.position.set(MAT_PAD + 2, dividerY + 5);
+      slot.caption.position.set(MAT_PAD + 2, dividerY + 6);
       slot.caption.tint = this.palette.ink;
 
       if (card.thumbKey && lod.size) {
@@ -841,6 +901,12 @@ export class SpatialCanvasEngine {
       this.textureCache.prunePending(keepKeys);
     }
 
+    if (this.hoveredCardId !== null) {
+      const hovSlot = this.activeSlots.get(this.hoveredCardId);
+      if (hovSlot && this.hoveredCardId !== this.selectedCardId) {
+        this.world.addChild(hovSlot.root);
+      }
+    }
     if (this.selectedCardId !== null) {
       const selSlot = this.activeSlots.get(this.selectedCardId);
       if (selSlot) {
@@ -900,7 +966,7 @@ export class SpatialCanvasEngine {
       recycled.root.visible = true;
       return recycled;
     }
-    return new CardSlot();
+    return new CardSlot(this.shadowTexture ?? Texture.EMPTY);
   }
 
   private recycleSlot(slot: CardSlot): void {
@@ -1059,10 +1125,24 @@ export class SpatialCanvasEngine {
   };
 
   private handlePointerMove = (ev: PointerEvent): void => {
-    if (!this.boundEl || this.destroyed || this.draggingMode === "none") return;
+    if (!this.boundEl || this.destroyed) return;
     const rect = this.boundEl.getBoundingClientRect();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
+
+    if (this.draggingMode === "none") {
+      const worldPt = this.screenToWorld(sx, sy);
+      const hit = this.index.hitTest(worldPt.x, worldPt.y);
+      const nextHover = hit ? hit.id : null;
+      this.boundEl.style.cursor = nextHover !== null ? "pointer" : "grab";
+      if (nextHover !== this.hoveredCardId) {
+        this.hoveredCardId = nextHover;
+        this.dirty = true;
+      }
+      return;
+    }
+
+    this.boundEl.style.cursor = this.draggingMode === "marquee" ? "crosshair" : "grabbing";
     const dx = sx - this.dragStartX;
     const dy = sy - this.dragStartY;
     if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
@@ -1148,6 +1228,8 @@ export class SpatialCanvasEngine {
     this.dragMultiOrigins.clear();
     this.draggingMode = "none";
     this.dragCard = null;
+    this.boundEl.style.cursor = this.hoveredCardId !== null ? "pointer" : "grab";
+    this.dirty = true;
   };
 
   private handleWheel = (ev: WheelEvent): void => {
