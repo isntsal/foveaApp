@@ -1,74 +1,84 @@
-# Galería Visual — Fase 3: Estética Mid-Century Editorial (`v1.2.0` candidato)
+# Galería Visual — Fase 3: Rediseño `frontend-design` (`v1.2.0` candidato)
 
-> **Rama:** `feat/ui-midcentury-editorial` · **Tipografía local offline:** `Newsreader` 600 Latin (`23,848 bytes`, `SIL OFL 1.1`, `0` peticiones externas) en marca, títulos, estados vacíos y valores del colofón (`.colophon-val` / `.overlay-cell-val`); `Segoe UI Variable Text` en rutas, extractos OCR y controles; `Cascadia Mono` reservada para atajos e insignias técnicas · **Fidelidad RGB:** `filter: none` verificado en el 100% de las imágenes.
+> **Rama:** `feat/ui-midcentury-editorial` · **Tema claro por defecto:** `Galería` (`Gallery`), con `Papel` y `Charcoal` mejorado de 3 niveles tonales · **Tipografías (máx. 2):** `Newsreader` 600 Latin (`23.84 kB`, `SIL OFL 1.1`, `0` peticiones externas) + `Segoe UI Variable Text` con `tabular-nums` (sin tercera fuente monoespaciada en UI) · **Fidelidad RGB:** `filter: none` verificado en el 100% de las imágenes · **Sin cambios en Rust ni IPC** (`crates/*` y `ui/src/bindings.ts` intactos).
 
 ---
 
-## 1. Comparativa Antes (`v1.0.x`) vs. Después (Fase 3)
+## 1. Comparativa Antes (`v1.0.x`) vs. Después (`Galería` / `Charcoal` / `Papel`)
 
-### Spotlight — Carbón / *Night Cockpit*
+### Spotlight — *Night Cockpit* (`Charcoal` 3 niveles + Lista `84×62 px`)
 - **Antes:** [before_fase2_01_spotlight_charcoal.png](./galeria_fase3/before_fase2_01_spotlight_charcoal.png)
-- **Después (Lista editorial `Ctrl+L` + `<mark>` ámbar + colofón de doble filete):** [02_spotlight_charcoal_list_en.png](./galeria_fase3/02_spotlight_charcoal_list_en.png)
+- **Después (`1280×800`, `Charcoal`, `EN`, Lista con miniatura ampliada y resaltado verde translúcido):** [03_spotlight_charcoal_list_en.png](./galeria_fase3/03_spotlight_charcoal_list_en.png)
 
 ![Spotlight antes](./galeria_fase3/before_fase2_01_spotlight_charcoal.png)
-![Spotlight Night Cockpit lista editorial](./galeria_fase3/02_spotlight_charcoal_list_en.png)
+![Spotlight Charcoal lista ampliada](./galeria_fase3/03_spotlight_charcoal_list_en.png)
 
-### Tablero Espacial — *Passe-Partout*, retícula WebGL2 e inspector de doble filete
+### Tablero Espacial — Elevación con sombras, barra de zoom flotante y menú de tablero
 - **Antes:** [before_fase3_03_canvas_lod2_640_selected_overlay.png](./galeria_fase3/before_fase3_03_canvas_lod2_640_selected_overlay.png)
-- **Después (Retícula de puntos `4 KB` VRAM + indicador ámbar de nota + colofón):** [06_canvas_paper_passepartout_overlay.png](./galeria_fase3/06_canvas_paper_passepartout_overlay.png)
+- **Después (`1280×800`, `Galería`, `ES`, sombras en tarjetas + zoom flotante inferior izquierdo + popover sin cajas anidadas):** [06_canvas_gallery_overlay_zoom_es.png](./galeria_fase3/06_canvas_gallery_overlay_zoom_es.png)
 
 ![Tablero antes](./galeria_fase3/before_fase3_03_canvas_lod2_640_selected_overlay.png)
-![Tablero Paper passe-partout](./galeria_fase3/06_canvas_paper_passepartout_overlay.png)
+![Tablero Galería overlay y zoom flotante](./galeria_fase3/06_canvas_gallery_overlay_zoom_es.png)
 
-### Onboarding / Setup — Composición *"Think small."* y `PP-OCRv6 Small`
+### Descarga de Modelos (`SetupView`) — Lista sin bordes anidados ni `01`/`02`/`03`
 - **Antes:** [before_fase4_01_onboarding_setup_paper.png](./galeria_fase3/before_fase4_01_onboarding_setup_paper.png)
-- **Después (Titular serif, doble filete, 3 pilares sin scroll a `960×680`):** [08_setup_thinksmall_paper.png](./galeria_fase3/08_setup_thinksmall_paper.png)
+- **Después (`960×680`, `Galería`, `ES`, sin scroll vertical):** [09_setup_gallery_es.png](./galeria_fase3/09_setup_gallery_es.png)
 
 ![Setup antes](./galeria_fase3/before_fase4_01_onboarding_setup_paper.png)
-![Setup Mid-Century ES](./galeria_fase3/08_setup_thinksmall_paper.png)
+![Setup Galería sin scroll](./galeria_fase3/09_setup_gallery_es.png)
 
 ---
 
-## 2. Nuevas vistas y estados clave (Fase 3)
+## 2. Cobertura completa: 3 vistas × 3 temas
 
-### Hoja de contacto *Passe-Partout* (`1280×800`, Papel, `ES`)
-Láminas con margen de papel algodón `#FAF8F3`, insignias de laca (`OCR+Vis`, `OCR`, `Visual`), tipografía serif `Newsreader` y colofón de 3 columnas con filetes verticales de `1px`.
+### Spotlight — `Galería` (nuevo tema claro por defecto, `1280×800`, `ES`)
+Blanco arquitectónico limpio, metadato tipográfico `OCR · Visual` sin badge bordeado, inspector derecho sin cajas bordeadas anidadas (`--surface-tint`), `Newsreader` en marca/título/valores del colofón y barra inferior despejada con `Atajos`, `EN`/`ES` y selector de tema.
 
-![Hoja de contacto Paper](./galeria_fase3/01b_spotlight_paper_contact_sheet_es.png)
+![Spotlight Galería grid ES](./galeria_fase3/01_spotlight_gallery_grid_es.png)
 
-### Resaltado `<mark>` ámbar en búsqueda OCR (`DirectML`)
-Términos coincidentes resaltados con tinta cálida ámbar (`rgba(184,134,45,0.24)`) sin `{@html}`, insensible a tildes (`codigo` ↔ `código`) y con auto-scroll al primer acierto.
+### Spotlight — Búsqueda `DirectML` y popover `Atajos` (`1280×800`, `Galería`, `ES`)
+Resaltado verde de marca translúcido en `<mark>`, popover agrupado de atajos por contexto con `<kbd>` de micro-radio `3px` y edición inline del atajo global `Alt+Space`.
 
-![Spotlight búsqueda DirectML](./galeria_fase3/01_spotlight_paper_grid_es.png)
+![Spotlight búsqueda y popover Atajos](./galeria_fase3/02_spotlight_gallery_search_shortcuts_es.png)
 
-### *Quick Look* interno (`Espacio` / clic en vista previa)
-Visor interno enmarcado en *passe-partout* con navegación `←/→` entre resultados y colores RGB originales (`filter: none`).
+### Spotlight — `Papel` (tercer tema seleccionable, `1280×800`, `ES`)
+Se mantiene el tono papel editorial cálido con la misma jerarquía limpia de 3 superficies, micro-radios (`4px`/`6px`/`3px`) y pista `↵` dentro de `Abrir`.
 
-![Quick Look interno](./galeria_fase3/03_spotlight_quicklook_paper.png)
+![Spotlight Papel grid ES](./galeria_fase3/04_spotlight_paper_grid_es.png)
 
-### Ventana compacta mínima (`680×460`, Papel, `ES`)
-Masthead en 2 filas sin recortes ni desborde horizontal (`overflow=0`) y resolución completa (`1280 × 720`) visible en el colofón.
+### Spotlight — Ventana compacta mínima (`680×460`, `Galería`, `ES`)
+Vista previa conservada a `82px` sin aplastamiento flex, `overflow=0`, `sub13=0`, y acciones principales (`Abrir ↵`, `Copiar texto`, `Fijar al tablero`, `Mostrar en carpeta`) accesibles sin recortes.
 
-![Spotlight compacto 680x460](./galeria_fase3/04_spotlight_compact_680x460_es.png)
+![Spotlight compacto 680x460 Galería](./galeria_fase3/05_spotlight_compact_680x460_gallery_es.png)
 
-### Estado vacío *"Think small."* (`1040×660`, Papel, `ES`)
-Espacio negativo generoso, titular serif editorial y banda inferior de 3 columnas separadas por filetes de `1px`.
+### Tablero Espacial — `Charcoal`, menú desplegable y `Shortcuts` (`1280×800`, `EN`)
+Barra superior despejada con selector desplegable en el título del tablero (`+ Board`, `Rename`, `Add all indexed`), un único CTA primario (`+ Add files`), zoom flotante inferior izquierdo y popover de atajos sin colisiones.
 
-![Estado vacío Think small](./galeria_fase3/05_spotlight_empty_thinksmall_paper.png)
+![Tablero Charcoal menú y atajos](./galeria_fase3/07_canvas_charcoal_boardmenu_en.png)
 
-### Tablero compacto *Night Cockpit* (`800×560`, Carbón, `EN`, diagnóstico `Ctrl+Shift+D` activo)
-Retícula de puntos adaptativa (`4 KB` VRAM), tarjetas *passe-partout* y telemetría técnica oculta tras `Ctrl+Shift+D`.
+### Tablero Espacial — `Papel` compacto (`800×560`, `ES`)
+Tarjetas con elevación táctil (`box-shadow` compartida en WebGL2, `16 KB` VRAM) y zoom flotante utilizable sin obstruir la navegación.
 
-![Tablero Night Cockpit 800x560](./galeria_fase3/07_canvas_charcoal_800x560.png)
+![Tablero Papel compacto 800x560](./galeria_fase3/08_canvas_paper_800x560_es.png)
+
+### Descarga de Modelos — `Charcoal` (`960×680`, `ES`)
+Separación tonal real de 3 niveles (`--bg-base`, `--bg-surface`, `--bg-elevated`), sin scroll vertical, sin numeración decorativa ni tercera fuente monoespaciada.
+
+![Setup Charcoal ES](./galeria_fase3/10_setup_charcoal_es.png)
 
 ---
 
-## 3. Verificación automatizada de QA visual y estrés WebGL2
+## 3. Verificación automatizada de QA y estrés WebGL2
 
-- **Overflow horizontal:** `0 px` en las 9 capturas (`680×460`, `800×560`, `960×680`, `1040×660`, `1280×800`).
-- **Imágenes con filtro CSS:** `0` (`filter: none` verificado en todas las etiquetas `<img>`).
-- **Overlays DOM en Tablero:** máximo `1` (`data-active-overlay="1"`).
-- **Peticiones de red externas:** `0` (`[]`).
-- **Errores de consola/runtime:** `0` (`[]`).
-- **Fuente local:** `newsreader-latin-600.woff2` (`23,848 bytes < 32 KB`, cargada como `"Fovea Serif"`).
-- **Estrés WebGL2 (`1,000` tarjetas, sweep de 60 frames a `zoom=0.55`):** `59.98 FPS`, `p50=16.7 ms`, `p95=17.9 ms`, VRAM pico `23.44 MiB / 128 MiB`, retícula `4,096 B` (`4 KB`).
+- **Pruebas unitarias UI (`node --test`):** `7/7` aprobadas (`canvas.test.ts` + `highlight.test.ts`).
+- **Svelte Check (`pnpm check`):** `0` errores, `0` advertencias.
+- **Build Vite (`pnpm build`):** `518 ms` (`newsreader-latin-600-CUm5IKeY.woff2` `23.84 kB`).
+- **Auditoría DOM en las 10 capturas (`680×460`, `800×560`, `960×680`, `1280×800`):**
+  - `overflow=0` · `filtered=0` (`filter: none` en el 100% de `<img>`)
+  - `sub13=0` (raíz `html { font-size: 16px }`, cero texto `< 13px`)
+  - `upper=0` (100% *sentence case*, cero micro-etiquetas en `ALL CAPS`)
+  - `mono=0` (máximo 2 familias tipográficas + `tabular-nums`)
+  - `transAll=0` (transiciones explícitas `140–220ms`, respetando `prefers-reduced-motion`)
+  - `overlays<=1` (`data-active-overlay="1"` solo cuando hay tarjeta activa)
+  - `externalUrls=[]` · `consoleErrors=[]` · `fonts=["Fovea Serif"]`
+- **Estrés WebGL2 (`1,000` tarjetas, sweep de 60 frames a `zoom=0.55`):** `60.03 FPS`, `p50=16.7 ms`, `p95=16.8 ms`, `max=16.9 ms`, VRAM pico `24,576,000 B` (`23.44 MiB / 128 MiB`), retícula `4,096 B`, textura de sombra compartida `16,384 B`.
