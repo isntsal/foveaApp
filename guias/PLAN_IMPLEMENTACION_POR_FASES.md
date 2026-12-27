@@ -370,4 +370,5 @@ Repetir este ciclo completo para cada una de las 5 fases:
 - [ ] **Medición `memex-cli`:** Reportar RAM en bandeja, latencia de búsqueda híbrida, pico del worker y OCR/Gate 2 comparando contra `v1.0.1`.
 - [ ] **Auditoría de reglas duras:** Verificar `0` `tauri` en crates core, `0` `ort`/PDFium en `tauri-app`, archivos originales del usuario intactos y `0` cambios publicados en `usefovea.app`/R2.
 - [ ] **Documentación:** Actualizar [ROADMAP_Y_PRUEBAS.md](../ROADMAP_Y_PRUEBAS.md) con resumen de lo resuelto y métricas.
+- [ ] **Galería visual en `.md` (cuando corresponda):** en fases con cambios de interfaz o estilo visual (especialmente Fases 3 y 4), generar una galería en Markdown con capturas reales mostrando las mejoras implementadas.
 - [ ] **Cierre con aprobación:** Entregar informe corto (qué cambió, pruebas/resultados, qué quedó pendiente) y **esperar aprobación explícita** antes de `git merge --no-ff`, etiquetar versión (`v1.0.2`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0`) y borrar la rama de la fase.
