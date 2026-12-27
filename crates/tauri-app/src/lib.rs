@@ -4,15 +4,21 @@ pub mod state;
 pub mod thumb_protocol;
 
 use commands::{
-    BoardUpdatedEvent, IndexingProgressEvent, ModelDownloadProgressEvent, add_watched_folder,
-    attach_watcher_and_scan_root, cancel_model_download, copy_unit_text, create_board,
-    delete_board, dismiss_canvas, dismiss_spotlight, get_app_status, get_board_detail,
-    get_model_status, get_unit_detail, import_paths, inspect_clipboard, list_boards, open_canvas,
-    open_spotlight, open_unit, pick_files_and_add, pick_folder_and_add, pin_unit_to_board,
-    populate_board_from_index, quit_app, remove_board_node, remove_watched_folder, rename_board,
-    reveal_unit, save_clipboard_image_and_index, search_assets, search_by_clipboard_image,
-    search_by_image_bytes, search_by_image_path, set_global_shortcut, spawn_background_drain,
-    start_model_download, update_board_node_note, update_board_nodes_layout,
+    BoardUpdatedEvent, CollectionsUpdatedEvent, IndexingProgressEvent, ModelDownloadProgressEvent,
+    add_watched_folder, assign_assets_to_collection, attach_watcher_and_scan_root,
+    cancel_model_download, copy_unit_text, create_board, create_collection, create_saved_search,
+    delete_board, delete_collection, delete_saved_search, dismiss_canvas, dismiss_spotlight,
+    export_collection_to_folder, get_app_status, get_board_detail, get_model_status,
+    get_unit_detail, import_paths, inspect_clipboard, list_boards, list_collections,
+    list_saved_searches, merge_boards, merge_collections, open_canvas, open_collection_in_board,
+    open_spotlight, open_unit, pick_files_and_add, pick_files_for_collection, pick_folder_and_add,
+    pin_unit_to_board, pin_units_to_board, populate_board_from_collection,
+    populate_board_from_index, quit_app, remove_assets_from_collection, remove_board_node,
+    remove_watched_folder, rename_board, rename_collection, reveal_unit,
+    save_clipboard_image_and_index, search_assets, search_by_clipboard_image,
+    search_by_image_bytes, search_by_image_path, set_collection_color, set_global_shortcut,
+    spawn_background_drain, start_model_download, transfer_paths_to_collection,
+    update_board_node_note, update_board_nodes_layout,
 };
 use memex_types::BoardUpdatedPayload;
 use specta_typescript::Typescript;
@@ -67,11 +73,30 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             get_model_status,
             start_model_download,
             cancel_model_download,
+            list_collections,
+            create_collection,
+            rename_collection,
+            set_collection_color,
+            delete_collection,
+            assign_assets_to_collection,
+            remove_assets_from_collection,
+            transfer_paths_to_collection,
+            pick_files_for_collection,
+            export_collection_to_folder,
+            merge_collections,
+            merge_boards,
+            open_collection_in_board,
+            populate_board_from_collection,
+            pin_units_to_board,
+            list_saved_searches,
+            create_saved_search,
+            delete_saved_search,
         ])
         .events(collect_events![
             IndexingProgressEvent,
             BoardUpdatedEvent,
-            ModelDownloadProgressEvent
+            ModelDownloadProgressEvent,
+            CollectionsUpdatedEvent
         ])
 }
 
