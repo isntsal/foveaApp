@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { commands, events } from "../bindings";
+  import BrandMark from "../components/BrandMark.svelte";
   import {
     formatShortcutLabel,
     loadSavedLang,
@@ -8,6 +9,19 @@
     STRINGS,
     type LangChoice,
   } from "../i18n";
+  import {
+    applyThemeChoice,
+    loadSavedTheme,
+    normalizeTheme,
+    parsePreviewThemeParam,
+    THEME_STORAGE_KEY,
+    type ThemeChoice,
+  } from "../theme";
+  import {
+    classifyMatchSignal,
+    splitHighlightSegments,
+    type MatchSignalKind,
+  } from "./highlight";
   import type {
     AssetKind,
     ImportPathsResult,
@@ -19,7 +33,17 @@
   } from "../bindings";
 
   type FilterChoice = "all" | AssetKind;
-  type ThemeChoice = "auto" | "paper" | "charcoal";
+  type ViewMode = "grid" | "list";
+
+  function loadSavedViewMode(): ViewMode {
+    try {
+      const saved = localStorage.getItem("fovea-spotlight-view");
+      if (saved === "grid" || saved === "list") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "grid";
+  }
 
   const isTauri =
     typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -41,6 +65,7 @@
   let pickingFiles = $state(false);
   let isDraggingOver = $state(false);
   let shortcutLabel = $state("Alt+Space");
+  let showShortcutsPopover = $state(false);
   let showShortcutEditor = $state(false);
   let shortcutDraft = $state("alt+space");
   let shortcutError = $state<string | null>(null);
@@ -54,12 +79,16 @@
   let pastedBase64 = $state<string | null>(null);
   let pastedLabel = $state("Searching by pasted image similarity");
   let progress = $state<IndexingProgress | null>(null);
-  let theme = $state<ThemeChoice>("paper");
+  let theme = $state<ThemeChoice>(loadSavedTheme());
   let lang = $state<LangChoice>(loadSavedLang());
+  let viewMode = $state<ViewMode>(loadSavedViewMode());
+  let quickLookOpen = $state(false);
+  let previewEmptyDemo = $state(false);
   const t = $derived(STRINGS[lang]);
 
   let inputEl: HTMLInputElement | undefined = $state();
   let gridEl: HTMLDivElement | undefined = $state();
+  let excerptEl: HTMLPreElement | undefined = $state();
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let lastProgressRefreshMs = 0;
@@ -138,35 +167,63 @@
     }, 2800);
   }
 
-  function applyTheme(next: ThemeChoice) {
+  function setTheme(next: ThemeChoice, persist = true) {
     theme = next;
+    applyThemeChoice(next, persist);
+  }
+
+  function setViewMode(next: ViewMode) {
+    viewMode = next;
     try {
-      localStorage.setItem("fovea-theme", next);
+      localStorage.setItem("fovea-spotlight-view", next);
     } catch {
       // ignore storage errors
     }
-    if (next === "paper") {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.setAttribute("data-theme", next);
-    }
   }
 
-  function cycleTheme() {
-    const order: ThemeChoice[] = ["paper", "charcoal", "auto"];
-    const next = order[(order.indexOf(theme) + 1) % order.length];
-    applyTheme(next);
+  function signalLabel(sig: MatchSignalKind): string {
+    if (sig === "both") return t.signalBoth;
+    if (sig === "ocr") return t.signalOcr;
+    if (sig === "visual") return t.signalVisual;
+    return t.signalIndex;
   }
+
+  function formatKindLabel(hitOrDetail: {
+    kind: AssetKind;
+    unit_index: number;
+    page_count?: number | null;
+  }): string {
+    if (hitOrDetail.kind === "pdf") {
+      return hitOrDetail.page_count
+        ? `${t.formatPdf} · ${hitOrDetail.unit_index + 1}/${hitOrDetail.page_count}`
+        : `${t.formatPdf} · p. ${hitOrDetail.unit_index + 1}`;
+    }
+    if (hitOrDetail.kind === "text") return t.formatText;
+    return t.formatImage;
+  }
+
+  const selectedSignal = $derived<MatchSignalKind>(
+    selectedHit ? classifyMatchSignal(selectedHit) : "index",
+  );
+  const excerptSegments = $derived(
+    detail?.extracted_text ? splitHighlightSegments(detail.extracted_text, query) : [],
+  );
+
+  $effect(() => {
+    const _uid = detail?.unit_id;
+    const _q = query.trim();
+    if (!_uid || !_q || !excerptEl) return;
+    void tick().then(() => {
+      const firstMark = excerptEl?.querySelector("mark.ocr-mark");
+      if (firstMark instanceof HTMLElement) {
+        firstMark.scrollIntoView({ block: "center" });
+      }
+    });
+  });
 
   function setLang(next: LangChoice) {
     lang = next;
     saveLang(next);
-  }
-
-  function themeLabel(choice: ThemeChoice): string {
-    if (choice === "paper") return t.themePaper;
-    if (choice === "charcoal") return t.themeCharcoal;
-    return t.themeAuto;
   }
 
   async function fileToBase64(file: File): Promise<string> {
@@ -259,7 +316,8 @@
           ],
         ),
         dominant_rgb: 0x1b1d1a,
-        snippet: "DirectML session with memory pattern disabled and commit_from_file.",
+        snippet:
+          "DirectML session with memory pattern disabled, parallel execution off, and commit_from_file.",
       },
       {
         unit_id: 2,
@@ -420,6 +478,17 @@
     searching = true;
 
     if (!isTauri) {
+      if (previewEmptyDemo) {
+        hits = [];
+        selectedIndex = 0;
+        elapsedMs = 0;
+        usedSemantic = false;
+        totalUnits = 0;
+        detail = null;
+        lastSearchedQuery = text.trim();
+        searching = false;
+        return;
+      }
       if (!demoData) demoData = makePreviewDemo();
       const q = text.trim().toLowerCase();
       const f = currentFilter();
@@ -847,11 +916,36 @@
       }
     }
 
+    if (event.key.toLowerCase() === "l" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      setViewMode(viewMode === "grid" ? "list" : "grid");
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.key >= "1" && event.key <= "9") {
+      const idx = Number.parseInt(event.key, 10) - 1;
+      if (idx < hits.length) {
+        event.preventDefault();
+        void selectIndex(idx);
+      }
+      return;
+    }
+
+    if (event.code === "Space" && event.ctrlKey && detail) {
+      event.preventDefault();
+      quickLookOpen = !quickLookOpen;
+      return;
+    }
+
     if (event.key === "Escape") {
       event.preventDefault();
-      if (showShortcutEditor) {
+      if (quickLookOpen) {
+        quickLookOpen = false;
+      } else if (showShortcutEditor) {
         showShortcutEditor = false;
         shortcutError = null;
+      } else if (showShortcutsPopover) {
+        showShortcutsPopover = false;
       } else if (showFoldersPanel) {
         showFoldersPanel = false;
       } else if (pastedPreviewUrl || pastedSourcePath || pastedBase64) {
@@ -862,6 +956,31 @@
       } else if (isTauri) {
         void commands.dismissSpotlight();
       }
+      return;
+    }
+
+    if (quickLookOpen) {
+      if (event.code === "Space") {
+        event.preventDefault();
+        quickLookOpen = false;
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        void selectIndex(selectedIndex + 1);
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        void selectIndex(selectedIndex - 1);
+      }
+      return;
+    }
+
+    if (
+      event.code === "Space" &&
+      document.activeElement !== inputEl &&
+      !showShortcutEditor &&
+      detail
+    ) {
+      event.preventDefault();
+      quickLookOpen = true;
       return;
     }
 
@@ -881,10 +1000,10 @@
       void selectIndex(selectedIndex - 1);
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      void selectIndex(selectedIndex + gridColumns());
+      void selectIndex(selectedIndex + (viewMode === "list" ? 1 : gridColumns()));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      void selectIndex(selectedIndex - gridColumns());
+      void selectIndex(selectedIndex - (viewMode === "list" ? 1 : gridColumns()));
     } else if (event.key === "Enter" && event.ctrlKey) {
       event.preventDefault();
       void revealSelected();
@@ -923,18 +1042,54 @@
   }
 
   onMount(() => {
-    try {
-      const saved = (localStorage.getItem("fovea-theme") ??
-        localStorage.getItem("memex-theme")) as ThemeChoice | null;
-      if (saved === "paper" || saved === "charcoal" || saved === "auto") {
-        applyTheme(saved);
+    setTheme(loadSavedTheme(), false);
+
+    let initialQuery = "";
+    let openQuickLookAfterLoad = false;
+    if (!isTauri) {
+      const params = new URLSearchParams(window.location.search);
+      const qTheme = parsePreviewThemeParam(window.location.search);
+      if (qTheme) setTheme(qTheme, false);
+      const qLang = params.get("lang");
+      if (qLang === "en" || qLang === "es") {
+        setLang(qLang);
       }
-    } catch {
-      // ignore storage errors
+      const qView = params.get("viewMode");
+      if (qView === "grid" || qView === "list") {
+        setViewMode(qView);
+      }
+      if (params.get("empty") === "1") {
+        previewEmptyDemo = true;
+      }
+      const qText = params.get("q");
+      if (qText !== null) {
+        initialQuery = qText;
+        query = qText;
+      }
+      if (params.get("ql") === "1") {
+        openQuickLookAfterLoad = true;
+      }
+      if (params.get("shortcuts") === "1") {
+        showShortcutsPopover = true;
+      }
     }
 
     inputEl?.focus();
-    void runSearch("");
+    void runSearch(initialQuery).then(() => {
+      if (openQuickLookAfterLoad && detail) {
+        quickLookOpen = true;
+      }
+    });
+
+    const onFocus = () => {
+      if (!showShortcutEditor && !showShortcutsPopover && !quickLookOpen && inputEl) {
+        inputEl.focus();
+        if (query.trim().length > 0) {
+          inputEl.select();
+        }
+      }
+    };
+    window.addEventListener("focus", onFocus);
 
     let unlistenProgress: (() => void) | null = null;
     let unlistenDrag: (() => void) | null = null;
@@ -985,13 +1140,27 @@
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === "fovea-lang" && (ev.newValue === "en" || ev.newValue === "es")) {
         lang = ev.newValue;
+      } else if (ev.key === THEME_STORAGE_KEY) {
+        const next = normalizeTheme(ev.newValue);
+        if (next) setTheme(next, false);
+      }
+    };
+    const onDocClick = (ev: MouseEvent) => {
+      if (!showShortcutsPopover) return;
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest(".shortcuts-popover") && !target?.closest(".shortcuts-toggle-btn")) {
+        showShortcutsPopover = false;
+        showShortcutEditor = false;
       }
     };
     window.addEventListener("storage", onStorage);
+    window.addEventListener("mousedown", onDocClick);
     document.documentElement.lang = lang;
 
     return () => {
+      window.removeEventListener("focus", onFocus);
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("mousedown", onDocClick);
       if (searchTimer) clearTimeout(searchTimer);
       if (toastTimer) clearTimeout(toastTimer);
       clearVisualStripOnly();
@@ -1011,13 +1180,7 @@
   <header class="masthead">
     <div class="search-row">
       <div class="brand-lockup" aria-hidden="true">
-        <svg class="brand-mark" viewBox="0 0 32 32">
-          <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
-          <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
-          <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
-          <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
-          <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
-        </svg>
+        <BrandMark />
         <span class="brand-name">Fovea</span>
       </div>
 
@@ -1055,25 +1218,7 @@
       <div class="header-actions">
         <button
           type="button"
-          class="primary-action"
-          disabled={pickingFiles}
-          onclick={() => void addFiles()}
-          title={t.addFilesTitle}
-        >
-          {pickingFiles ? t.addFilesOpening : t.addFiles}
-        </button>
-        <button
-          type="button"
-          class="folder-link"
-          disabled={pickingFolder}
-          onclick={() => void addFolder()}
-          title={t.watchFolderTitle}
-        >
-          {pickingFolder ? t.addFilesOpening : t.watchFolder}
-        </button>
-        <button
-          type="button"
-          class="folder-link"
+          class="ghost-link"
           onclick={() => void openBoardWindow()}
           title={t.spatialBoardTitle}
         >
@@ -1084,7 +1229,6 @@
 
     <div class="toolbar-row">
       <div class="toolbar-left">
-        <span class="toolbar-label">{t.filterLabel}</span>
         <div class="segmented" role="group" aria-label={t.filterLabel}>
           <button
             type="button"
@@ -1111,6 +1255,21 @@
             onclick={() => setFilter("text")}>{t.filterNotes}</button
           >
         </div>
+
+        <div class="segmented view-toggle" role="group" aria-label={t.viewToggleTitle} title={t.viewToggleTitle}>
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={viewMode === "grid"}
+            onclick={() => setViewMode("grid")}>{t.viewGrid}</button
+          >
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={viewMode === "list"}
+            onclick={() => setViewMode("list")}>{t.viewList}</button
+          >
+        </div>
       </div>
 
       <div class="toolbar-right">
@@ -1133,13 +1292,31 @@
         {#if watchedRoots.length > 0}
           <button
             type="button"
-            class={["text-action", (showFoldersPanel || filterRootId !== null) && "active-link"]}
+            class={["ghost-link", (showFoldersPanel || filterRootId !== null) && "active-link"]}
             aria-expanded={showFoldersPanel}
             onclick={() => (showFoldersPanel = !showFoldersPanel)}
           >
             {t.sources} ({watchedRoots.length})
           </button>
         {/if}
+        <button
+          type="button"
+          class="ghost-link"
+          disabled={pickingFolder}
+          onclick={() => void addFolder()}
+          title={t.watchFolderTitle}
+        >
+          {pickingFolder ? t.addFilesOpening : t.watchFolder}
+        </button>
+        <button
+          type="button"
+          class="primary-action primary-compact"
+          disabled={pickingFiles}
+          onclick={() => void addFiles()}
+          title={t.addFilesTitle}
+        >
+          {pickingFiles ? t.addFilesOpening : `+ ${t.addFiles}`}
+        </button>
       </div>
     </div>
   </header>
@@ -1222,29 +1399,43 @@
       {#if hits.length === 0}
         <div class="empty-state">
           {#if totalUnits === 0}
-            <h2>{t.emptyLibraryTitle}</h2>
-            <p>{t.emptyLibraryBody}</p>
-            <div class="empty-actions">
-              <button
-                type="button"
-                class="primary-action"
-                disabled={pickingFiles}
-                onclick={() => void addFiles()}
-              >
-                {pickingFiles ? t.emptyAddFilesOpening : t.addFiles}
-              </button>
-              <button
-                type="button"
-                class="folder-link"
-                disabled={pickingFolder}
-                onclick={() => void addFolder()}
-              >
-                {pickingFolder ? t.emptyWatchFolderOpening : t.emptyWatchFolder}
-              </button>
+            <div class="empty-hero">
+              <BrandMark className="empty-mark" />
+              <h2>{t.emptyLibraryTitle}</h2>
+              <p>{t.emptyLibraryBody}</p>
+              <div class="empty-actions">
+                <button
+                  type="button"
+                  class="primary-action"
+                  disabled={pickingFiles}
+                  onclick={() => void addFiles()}
+                >
+                  {pickingFiles ? t.emptyAddFilesOpening : t.addFiles}
+                </button>
+                <button
+                  type="button"
+                  class="folder-link"
+                  disabled={pickingFolder}
+                  onclick={() => void addFolder()}
+                >
+                  {pickingFolder ? t.emptyWatchFolderOpening : t.emptyWatchFolder}
+                </button>
+              </div>
             </div>
-            <p class="empty-hint">
-              {t.emptyTipPrefix} <strong>{t.addFiles}</strong> {t.emptyTipMid} <em>{t.emptyTipSelectFolder}</em>{t.emptyTipSuffix}
-            </p>
+            <div class="editorial-strip" role="list">
+              <div class="editorial-col" role="listitem">
+                <strong>{t.emptyCol1Title}</strong>
+                <span>{t.emptyCol1Body}</span>
+              </div>
+              <div class="editorial-col" role="listitem">
+                <strong>{t.emptyCol2Title}</strong>
+                <span>{t.emptyCol2Body}</span>
+              </div>
+              <div class="editorial-col" role="listitem">
+                <strong>{t.emptyCol3Title}</strong>
+                <span>{t.emptyCol3Body}</span>
+              </div>
+            </div>
           {:else}
             <h2>{t.noMatchesTitle}</h2>
             <p>{t.noMatchesBody}</p>
@@ -1252,6 +1443,52 @@
               {t.clearSearchAndFilter}
             </button>
           {/if}
+        </div>
+      {:else if viewMode === "list"}
+        <div class="plate-list" bind:this={gridEl}>
+          {#each hits as hit, idx (hit.unit_id)}
+            <button
+              type="button"
+              data-plate-idx={idx}
+              class={["list-row", idx === selectedIndex && "selected"]}
+              onclick={() => void selectIndex(idx)}
+              ondblclick={() => void openSelected()}
+            >
+              <div class="list-thumb-frame" style:background={rgbHex(hit.dominant_rgb)}>
+                {#if hit.thumb_key}
+                  <img
+                    src={resolveImageSrc(256, hit.thumb_key)}
+                    alt={basename(hit.rel_path)}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                {:else}
+                  <span class="list-text-glyph">¶</span>
+                {/if}
+              </div>
+              <div class="list-body">
+                <div class="list-top-line">
+                  <span class="list-name">{basename(hit.rel_path)}</span>
+                  {#if hit.kind === "pdf"}
+                    <span class="plate-page">p. {hit.unit_index + 1}</span>
+                  {/if}
+                  {#if classifyMatchSignal(hit) !== "index"}
+                    <span class={["signal-meta", `sig-${classifyMatchSignal(hit)}`]}>
+                      {signalLabel(classifyMatchSignal(hit))}
+                    </span>
+                  {/if}
+                </div>
+                <span class="list-path">{hit.rel_path}</span>
+                {#if hit.snippet}
+                  <span class="list-snippet">
+                    {#each splitHighlightSegments(hit.snippet, query) as seg}
+                      {#if seg.match}<mark class="ocr-mark">{seg.text}</mark>{:else}{seg.text}{/if}
+                    {/each}
+                  </span>
+                {/if}
+              </div>
+            </button>
+          {/each}
         </div>
       {:else}
         <div class="plate-grid" bind:this={gridEl}>
@@ -1263,23 +1500,38 @@
               onclick={() => void selectIndex(idx)}
               ondblclick={() => void openSelected()}
             >
-              <div class="plate-frame" style:background={rgbHex(hit.dominant_rgb)}>
-                {#if hit.thumb_key}
-                  <img
-                    src={resolveImageSrc(256, hit.thumb_key)}
-                    alt={basename(hit.rel_path)}
-                    loading="lazy"
-                    decoding="async"
-                  />
-                {:else}
-                  <div class="plate-text-well"><span>{hit.snippet || basename(hit.rel_path)}</span></div>
-                {/if}
+              <div class="plate-mat">
+                <div class="plate-frame" style:background={rgbHex(hit.dominant_rgb)}>
+                  {#if hit.thumb_key}
+                    <img
+                      src={resolveImageSrc(256, hit.thumb_key)}
+                      alt={basename(hit.rel_path)}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  {:else}
+                    <div class="plate-text-well"><span>{hit.snippet || basename(hit.rel_path)}</span></div>
+                  {/if}
+                </div>
               </div>
               <div class="plate-caption">
                 <span class="plate-name">{basename(hit.rel_path)}</span>
-                {#if hit.kind === "pdf"}
-                  <span class="plate-page">p. {hit.unit_index + 1}</span>
-                {/if}
+                <div class="plate-meta-line">
+                  <span>
+                    {#if hit.kind === "pdf"}
+                      p. {hit.unit_index + 1}
+                    {:else if hit.kind === "text"}
+                      {t.formatText}
+                    {:else}
+                      {t.formatImage}
+                    {/if}
+                  </span>
+                  {#if classifyMatchSignal(hit) !== "index"}
+                    <span class={["signal-meta", `sig-${classifyMatchSignal(hit)}`]}>
+                      {signalLabel(classifyMatchSignal(hit))}
+                    </span>
+                  {/if}
+                </div>
               </div>
             </button>
           {/each}
@@ -1290,35 +1542,64 @@
     <aside class="preview-pane" aria-label="Selected item preview">
       {#if detail}
         {#if detail.thumb_key}
-          <div class="preview-media" style:background={rgbHex(detail.dominant_rgb)}>
+          <button
+            type="button"
+            class="preview-media"
+            onclick={() => (quickLookOpen = true)}
+            title={`${t.quickLook} (Space)`}
+          >
             <img
               src={resolveImageSrc(640, detail.thumb_key)}
               alt={basename(detail.rel_path)}
             />
-          </div>
+          </button>
         {/if}
 
-        <div>
-          <h2 class="preview-title">{basename(detail.rel_path)}</h2>
+        <div class="colophon-head">
+          <div class="colophon-title-row">
+            <h2 class="preview-title">{basename(detail.rel_path)}</h2>
+            <button
+              type="button"
+              class="quicklook-trigger"
+              onclick={() => (quickLookOpen = true)}
+              title={`${t.quickLook} (Space)`}
+            >
+              {t.quickLook}
+            </button>
+          </div>
           <p class="preview-path">{detail.rel_path}</p>
-          <p class="preview-meta">
-            {#if detail.kind === "pdf" && detail.page_count}
-              {t.pageOf(detail.unit_index + 1, detail.page_count)}
-            {:else if detail.width && detail.height}
-              {detail.width} × {detail.height}
-            {:else}
-              {t.textDocument}
-            {/if}
-          </p>
+        </div>
+
+        <div class="colophon-grid" role="group" aria-label="Item specifications">
+          <div class="colophon-cell">
+            <span class="colophon-label">{t.colFormat}</span>
+            <span class="colophon-val">{formatKindLabel(detail)}</span>
+          </div>
+          <div class="colophon-cell">
+            <span class="colophon-label">{t.colResolution}</span>
+            <span class="colophon-val">
+              {#if detail.width && detail.height}
+                {detail.width} × {detail.height}
+              {:else}
+                —
+              {/if}
+            </span>
+          </div>
+          <div class="colophon-cell">
+            <span class="colophon-label">{t.colSignal}</span>
+            <span class={["colophon-val", `sig-text-${selectedSignal}`]}>
+              {signalLabel(selectedSignal)}
+            </span>
+          </div>
         </div>
 
         {#if detail.extracted_text.trim()}
-          <pre class="preview-excerpt">{detail.extracted_text}</pre>
+          <pre class="preview-excerpt" bind:this={excerptEl}>{#each excerptSegments as seg}{#if seg.match}<mark class="ocr-mark">{seg.text}</mark>{:else}{seg.text}{/if}{/each}</pre>
         {/if}
 
         <div class="preview-actions">
           <button type="button" class="primary-action" onclick={() => void openSelected()}>
-            {detail.kind === "pdf" ? t.openPage(detail.unit_index + 1) : t.open}
+            {detail.kind === "pdf" ? t.openPage(detail.unit_index + 1) : t.open}<span class="btn-hint" aria-hidden="true">↵</span>
           </button>
           <button type="button" class="text-action" onclick={() => void copySelected()}>
             {t.copyText}
@@ -1336,6 +1617,58 @@
         </div>
       {/if}
     </aside>
+
+    {#if quickLookOpen && detail}
+      <div
+        class="quicklook-backdrop"
+        role="dialog"
+        aria-modal="true"
+        tabindex="-1"
+        aria-label={basename(detail.rel_path)}
+        onclick={(e) => {
+          if (e.target === e.currentTarget) quickLookOpen = false;
+        }}
+        onkeydown={(e) => {
+          if (e.key === "Escape") quickLookOpen = false;
+        }}
+      >
+        <div class="quicklook-card">
+          <div class="quicklook-head">
+            <div class="quicklook-titles">
+              <h2 class="quicklook-title">{basename(detail.rel_path)}</h2>
+              <span class="quicklook-path">{detail.rel_path} · {formatKindLabel(detail)}</span>
+            </div>
+            <button
+              type="button"
+              class="folder-link"
+              onclick={() => (quickLookOpen = false)}
+            >
+              {t.quickLookClose}
+            </button>
+          </div>
+          <div class="quicklook-mat">
+            {#if detail.thumb_key}
+              <div class="quicklook-frame">
+                <img src={resolveImageSrc(640, detail.thumb_key)} alt={basename(detail.rel_path)} />
+              </div>
+            {:else}
+              <pre class="quicklook-text">{detail.extracted_text}</pre>
+            {/if}
+          </div>
+          <div class="quicklook-foot">
+            <span>{t.quickLookHint}</span>
+            <div class="quicklook-foot-actions">
+              <button type="button" class="text-action" onclick={() => void copySelected()}>
+                {t.copyText}
+              </button>
+              <button type="button" class="primary-action" onclick={() => void openSelected()}>
+                {detail.kind === "pdf" ? t.openPage(detail.unit_index + 1) : t.open}<span class="btn-hint" aria-hidden="true">↵</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
 
     {#if isDraggingOver}
       <div class="drop-overlay" aria-live="polite">
@@ -1360,71 +1693,152 @@
     <div class="footer-right">
       <button
         type="button"
-        class="shortcut-trigger"
-        title={t.changeShortcutTitle}
-        aria-expanded={showShortcutEditor}
+        class="footer-btn shortcuts-toggle-btn"
+        aria-expanded={showShortcutsPopover}
         onclick={() => {
           shortcutError = null;
-          showShortcutEditor = !showShortcutEditor;
+          showShortcutsPopover = !showShortcutsPopover;
+          if (!showShortcutsPopover) showShortcutEditor = false;
         }}
       >
-        {shortcutLabel}
+        {t.shortcutsBtn}
       </button>
-      <span class="footer-hints">
-        {t.spotlightHints(shortcutLabel)}
-      </span>
       <div class="lang-toggle" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
         <button type="button" class="lang-btn" aria-pressed={lang === "en"} onclick={() => setLang("en")}>EN</button>
         <button type="button" class="lang-btn" aria-pressed={lang === "es"} onclick={() => setLang("es")}>ES</button>
       </div>
-      <button type="button" class="theme-toggle" onclick={cycleTheme} title={t.themeToggleTitle}>
-        {themeLabel(theme)}
-      </button>
+      <select
+        class="theme-select"
+        aria-label={t.themeToggleTitle}
+        title={t.themeToggleTitle}
+        value={theme}
+        onchange={(e) => {
+          const val = normalizeTheme((e.currentTarget as HTMLSelectElement).value);
+          if (val) setTheme(val);
+        }}
+      >
+        <option value="gallery">{t.themeGallery}</option>
+        <option value="paper">{t.themePaper}</option>
+        <option value="charcoal">{t.themeCharcoal}</option>
+      </select>
     </div>
 
-    {#if showShortcutEditor}
-      <div class="shortcut-popover" role="dialog" aria-label={t.shortcutLabel}>
-        <span class="shortcut-popover-title">{t.shortcutLabel}</span>
-        <div class="shortcut-preset-row">
-          {#each ["alt+space", "ctrl+shift+f", "ctrl+alt+f"] as preset}
-            <button
-              type="button"
-              class="theme-toggle"
-              onclick={() => void saveShortcut(preset)}
-            >
-              {formatShortcutLabel(preset)}
-            </button>
-          {/each}
-        </div>
-        <form
-          class="shortcut-form"
-          onsubmit={(e) => {
-            e.preventDefault();
-            void saveShortcut();
-          }}
-        >
-          <input
-            type="text"
-            class="shortcut-input"
-            bind:value={shortcutDraft}
-            placeholder="alt+space"
-            spellcheck="false"
-          />
-          <button type="submit" class="primary-action">{t.shortcutApply}</button>
+    {#if showShortcutsPopover}
+      <div class="shortcuts-popover" role="dialog" aria-label={t.shortcutsTitle}>
+        <div class="shortcuts-head">
+          <h3 class="shortcuts-title">{t.shortcutsTitle}</h3>
           <button
             type="button"
-            class="text-action"
+            class="popover-close"
+            aria-label={t.quickLookClose}
             onclick={() => {
+              showShortcutsPopover = false;
               showShortcutEditor = false;
-              shortcutError = null;
             }}
           >
-            {t.cancelBtn}
+            ×
           </button>
-        </form>
-        {#if shortcutError}
-          <span class="shortcut-error">{shortcutError}</span>
-        {/if}
+        </div>
+
+        <div class="shortcut-group">
+          <span class="shortcut-group-label">{t.scGroupNav}</span>
+          <div class="shortcut-row">
+            <span>{t.scMoveSelection}</span>
+            <span class="shortcut-keys"><kbd class="keycap">↑</kbd><kbd class="keycap">↓</kbd><kbd class="keycap">←</kbd><kbd class="keycap">→</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scToggleView}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">L</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scQuickSelect}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">1..9</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scQuickLook}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Space</kbd></span>
+          </div>
+        </div>
+
+        <div class="shortcut-group">
+          <span class="shortcut-group-label">{t.scGroupActions}</span>
+          <div class="shortcut-row">
+            <span>{t.scOpenItem}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Enter</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scRevealItem}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Enter</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scCopyItem}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">C</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scPasteItem}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">V</kbd></span>
+          </div>
+        </div>
+
+        <div class="shortcut-group">
+          <span class="shortcut-group-label">{t.scGroupWindow}</span>
+          <div class="shortcut-row">
+            <span>{t.shortcutLabel}</span>
+            <span class="shortcut-keys">
+              <kbd class="keycap">{shortcutLabel}</kbd>
+              <button
+                type="button"
+                class="text-action"
+                onclick={() => {
+                  shortcutError = null;
+                  showShortcutEditor = !showShortcutEditor;
+                }}
+              >
+                {t.changeShortcutBtn}
+              </button>
+            </span>
+          </div>
+          {#if showShortcutEditor}
+            <div class="shortcut-preset-row">
+              {#each ["alt+space", "ctrl+shift+f", "ctrl+alt+f"] as preset}
+                <button
+                  type="button"
+                  class="footer-btn"
+                  onclick={() => void saveShortcut(preset)}
+                >
+                  {formatShortcutLabel(preset)}
+                </button>
+              {/each}
+            </div>
+            <form
+              class="shortcut-edit-row"
+              onsubmit={(e) => {
+                e.preventDefault();
+                void saveShortcut();
+              }}
+            >
+              <input
+                type="text"
+                class="shortcut-input"
+                bind:value={shortcutDraft}
+                placeholder="alt+space"
+                spellcheck="false"
+              />
+              <button type="submit" class="primary-action primary-compact">{t.shortcutApply}</button>
+            </form>
+            {#if shortcutError}
+              <span class="shortcut-error">{shortcutError}</span>
+            {/if}
+          {/if}
+          <div class="shortcut-row">
+            <span>{t.scHideWindow}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Esc</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scQuitApp}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Q</kbd></span>
+          </div>
+        </div>
       </div>
     {/if}
   </footer>

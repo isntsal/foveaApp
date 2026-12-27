@@ -1,7 +1,16 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { commands, events } from "../bindings";
+  import BrandMark from "../components/BrandMark.svelte";
   import { loadSavedLang, saveLang, STRINGS, type LangChoice } from "../i18n";
+  import {
+    applyThemeChoice,
+    loadSavedTheme,
+    normalizeTheme,
+    parsePreviewThemeParam,
+    THEME_STORAGE_KEY,
+    type ThemeChoice,
+  } from "../theme";
   import type {
     BoardNodeItem_Serialize as BoardNodeItem,
     BoardSummary,
@@ -17,7 +26,6 @@
     type CanvasTelemetry,
     type CardTextureProvider,
     type SelectedCardRect,
-    type ThemeChoice,
     type ThumbSize,
   } from "./types";
 
@@ -122,9 +130,6 @@
       });
     }
 
-    const drawCanvas = document.createElement("canvas");
-    const ctx = drawCanvas.getContext("2d")!;
-
     const provider: CardTextureProvider = {
       async loadBitmap(
         thumbKey: string,
@@ -134,6 +139,8 @@
         if (signal.aborted) {
           throw new DOMException("aborted", "AbortError");
         }
+        const drawCanvas = document.createElement("canvas");
+        const ctx = drawCanvas.getContext("2d")!;
         const idx = Number.parseInt(thumbKey.replace("stress_", ""), 10) || 0;
         const w = size;
         const h = Math.round(size * 0.75);
@@ -204,11 +211,13 @@
   let activeBoardId = $state<number | null>(null);
   let selectedRect = $state<SelectedCardRect | null>(null);
   let selectedDetail = $state<UnitDetail | null>(null);
-  let theme = $state<ThemeChoice>("paper");
+  let theme = $state<ThemeChoice>(loadSavedTheme());
   let lang = $state<LangChoice>(loadSavedLang());
   const t = $derived(STRINGS[lang]);
   let toast = $state<string | null>(null);
   let errorMessage = $state<string | null>(null);
+  let showBoardMenu = $state(false);
+  let showShortcutsPopover = $state(false);
   let creatingBoard = $state(false);
   let newBoardName = $state("");
   let renamingBoard = $state(false);
@@ -217,7 +226,11 @@
   let dismissedIndexingError = $state<string | null>(null);
   let pickingFiles = $state(false);
   let isDraggingOver = $state(false);
+  let showDiagnostics = $state(false);
   let progress = $state<IndexingProgress | null>(null);
+  let pendingCenterInsert = false;
+  let knownCardIds = new Set<number>();
+  let cameraSaveTimer: ReturnType<typeof setTimeout> | null = null;
   const activeBoard = $derived(boards.find((b) => b.id === activeBoardId) ?? null);
   const visibleIndexingError = $derived(
     progress?.last_error && progress.last_error !== dismissedIndexingError
@@ -237,6 +250,8 @@
     vramBytes: 0,
     vramPeakBytes: 0,
     vramBudgetBytes: 128 * 1024 * 1024,
+    dotGridVramBytes: 0,
+    shadowVramBytes: 0,
     cachedTextures: 0,
     evictionCount: 0,
     inFlightLoads: 0,
@@ -246,6 +261,7 @@
     cameraX: 0,
     cameraY: 0,
     selectedCardId: null,
+    selectedCount: 0,
     destroyed: false,
     contextLost: false,
   });
@@ -291,32 +307,12 @@
     return t.boardNothingNew;
   }
 
-  function applyTheme(next: ThemeChoice) {
+  function applyTheme(next: ThemeChoice, persist = true) {
     theme = next;
-    try {
-      localStorage.setItem("fovea-theme", next);
-    } catch {
-      // ignore storage errors
-    }
-    if (next === "paper") {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.setAttribute("data-theme", next);
-    }
+    applyThemeChoice(next, persist);
     requestAnimationFrame(() => {
       engine?.setTheme(resolvePaletteFromCss());
     });
-  }
-
-  function cycleTheme() {
-    const order: ThemeChoice[] = ["paper", "charcoal", "auto"];
-    applyTheme(order[(order.indexOf(theme) + 1) % order.length]);
-  }
-
-  function themeLabel(choice: ThemeChoice): string {
-    if (choice === "paper") return t.themePaper;
-    if (choice === "charcoal") return t.themeCharcoal;
-    return t.themeAuto;
   }
 
   function flushPendingMoves() {
@@ -340,6 +336,73 @@
     }, 180);
   }
 
+  function queueCardsMove(cards: CanvasCard[]) {
+    for (const card of cards) {
+      pendingMoves.set(card.id, {
+        id: card.id,
+        x: card.x,
+        y: card.y,
+        w: card.w,
+        h: card.h,
+      });
+    }
+    if (moveTimer) clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      flushPendingMoves();
+    }, 180);
+  }
+
+  function cameraStorageKey(boardId: number): string {
+    return `fovea-board-cam-${boardId}`;
+  }
+
+  function loadSavedCamera(
+    boardId: number,
+  ): { cameraX: number; cameraY: number; zoom: number } | null {
+    try {
+      const raw = localStorage.getItem(cameraStorageKey(boardId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { cameraX?: unknown; cameraY?: unknown; zoom?: unknown };
+      if (
+        typeof parsed.cameraX === "number" &&
+        typeof parsed.cameraY === "number" &&
+        typeof parsed.zoom === "number" &&
+        Number.isFinite(parsed.cameraX) &&
+        Number.isFinite(parsed.cameraY) &&
+        Number.isFinite(parsed.zoom)
+      ) {
+        return { cameraX: parsed.cameraX, cameraY: parsed.cameraY, zoom: parsed.zoom };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  }
+
+  function scheduleSaveCamera(cam: { cameraX: number; cameraY: number; zoom: number }) {
+    if (activeBoardId === null) return;
+    const bid = activeBoardId;
+    if (cameraSaveTimer) clearTimeout(cameraSaveTimer);
+    cameraSaveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(cameraStorageKey(bid), JSON.stringify(cam));
+      } catch {
+        // ignore storage errors
+      }
+    }, 250);
+  }
+
+  function alignSelectedCards() {
+    if (!engine) return;
+    const moved = engine.alignSelectedToGrid();
+    if (moved.length >= 2) {
+      if (isTauri && activeBoardId !== null) {
+        queueCardsMove(moved);
+      }
+      showToast(t.alignedCards(moved.length));
+    }
+  }
+
   async function loadBoard(boardId: number | null, fitView = true) {
     if (!isTauri) return;
     errorMessage = null;
@@ -354,14 +417,46 @@
       return;
     }
     if (!detailRes.data) return;
-    activeBoardId = detailRes.data.board.id;
+    const nextBoardId = detailRes.data.board.id;
+    activeBoardId = nextBoardId;
     const cards = detailRes.data.nodes.map(nodeToCard);
-    engine?.setCards(cards, fitView || (prevCount === 0 && cards.length > 0));
+
+    if (pendingCenterInsert && engine && cards.length > 0) {
+      const added = cards.filter((c) => !knownCardIds.has(c.id));
+      if (added.length > 0) {
+        const center = engine.getViewportCenterWorld();
+        const cols = Math.max(1, Math.ceil(Math.sqrt(added.length * 1.25)));
+        const rows = Math.ceil(added.length / cols);
+        const gap = 24;
+        const cellW = Math.max(...added.map((c) => c.w)) + gap;
+        const cellH = Math.max(...added.map((c) => c.h)) + gap;
+        const startX = center.x - (cols * cellW - gap) * 0.5;
+        const startY = center.y - (rows * cellH - gap) * 0.5;
+        const movedBatch: Array<{ id: number; x: number; y: number; w: number; h: number }> = [];
+        added.forEach((c, idx) => {
+          c.x = startX + (idx % cols) * cellW;
+          c.y = startY + Math.floor(idx / cols) * cellH;
+          movedBatch.push({ id: c.id, x: c.x, y: c.y, w: c.w, h: c.h });
+        });
+        pendingCenterInsert = false;
+        void commands.updateBoardNodesLayout(nextBoardId, movedBatch);
+      }
+    }
+    knownCardIds = new Set(cards.map((c) => c.id));
+
+    const savedCam = fitView && cards.length > 0 ? loadSavedCamera(nextBoardId) : null;
+    if (savedCam && engine) {
+      engine.setCards(cards, false);
+      engine.setCamera(savedCam.cameraX, savedCam.cameraY, savedCam.zoom);
+    } else {
+      engine?.setCards(cards, fitView || (prevCount === 0 && cards.length > 0));
+    }
   }
 
   async function importToBoard(paths: string[]) {
     if (!isTauri || paths.length === 0) return;
     errorMessage = null;
+    pendingCenterInsert = true;
     try {
       const res = await commands.importPaths(paths, activeBoardId);
       if (res.status === "ok") {
@@ -380,6 +475,7 @@
   async function handleBoardPaste() {
     if (!isTauri) return;
     errorMessage = null;
+    pendingCenterInsert = true;
     try {
       const clipRes = await commands.inspectClipboard();
       if (clipRes.status !== "ok") {
@@ -517,6 +613,7 @@
     if (pickingFiles) return;
     pickingFiles = true;
     errorMessage = null;
+    pendingCenterInsert = true;
     try {
       const res = await commands.pickFilesAndAdd(activeBoardId, lang);
       if (res.status === "ok" && res.data) {
@@ -634,7 +731,25 @@
       return;
     }
 
+    if (
+      ev.key.toLowerCase() === "d" &&
+      (ev.ctrlKey || ev.metaKey) &&
+      ev.shiftKey
+    ) {
+      ev.preventDefault();
+      showDiagnostics = !showDiagnostics;
+      return;
+    }
+
     if (creatingBoard || renamingBoard || isEditableElement(document.activeElement)) return;
+
+    if (ev.key.toLowerCase() === "g" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (telemetry.selectedCount >= 2) {
+        ev.preventDefault();
+        alignSelectedCards();
+      }
+      return;
+    }
 
     if (ev.key.toLowerCase() === "v" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
@@ -644,7 +759,14 @@
 
     if (ev.key === "Escape") {
       ev.preventDefault();
-      if (selectedRect) {
+      if (showShortcutsPopover) {
+        showShortcutsPopover = false;
+      } else if (showBoardMenu) {
+        showBoardMenu = false;
+        creatingBoard = false;
+        renamingBoard = false;
+        confirmingDeleteBoard = false;
+      } else if (selectedRect) {
         engine?.selectCard(null);
       } else if (isTauri) {
         destroyEngineSync();
@@ -664,19 +786,27 @@
   }
 
   onMount(() => {
-    try {
-      const saved = (localStorage.getItem("fovea-theme") ??
-        localStorage.getItem("memex-theme")) as ThemeChoice | null;
-      if (saved === "paper" || saved === "charcoal" || saved === "auto") {
-        theme = saved;
-        if (saved === "paper") document.documentElement.removeAttribute("data-theme");
-        else document.documentElement.setAttribute("data-theme", saved);
-      }
-    } catch {
-      // ignore storage errors
-    }
+    applyTheme(loadSavedTheme(), false);
 
     const route = parseRouteParams();
+    if (!isTauri) {
+      const sp = new URLSearchParams(window.location.search);
+      const qTheme = parsePreviewThemeParam(window.location.search);
+      if (qTheme) applyTheme(qTheme, false);
+      const qLang = sp.get("lang");
+      if (qLang === "en" || qLang === "es") {
+        setLang(qLang);
+      }
+      if (sp.get("diag") === "1") {
+        showDiagnostics = true;
+      }
+      if (sp.get("boardMenu") === "1") {
+        showBoardMenu = true;
+      }
+      if (sp.get("shortcuts") === "1") {
+        showShortcutsPopover = true;
+      }
+    }
     let lastSelectedId: number | null = null;
     let unlistenBoard: (() => void) | null = null;
     let unlistenProgress: (() => void) | null = null;
@@ -708,6 +838,8 @@
             }
           },
           onCardMoved: queueCardMove,
+          onCardsMoved: queueCardsMove,
+          onCameraChange: scheduleSaveCamera,
           onCardOpen: (card) => {
             if (isTauri) {
               void commands.openUnit(card.unitId);
@@ -800,9 +932,29 @@
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === "fovea-lang" && (ev.newValue === "en" || ev.newValue === "es")) {
         lang = ev.newValue;
+      } else if (ev.key === THEME_STORAGE_KEY) {
+        const next = normalizeTheme(ev.newValue);
+        if (next) applyTheme(next, false);
+      }
+    };
+    const onDocClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (showBoardMenu && !target?.closest(".board-menu-wrap")) {
+        showBoardMenu = false;
+        creatingBoard = false;
+        renamingBoard = false;
+        confirmingDeleteBoard = false;
+      }
+      if (
+        showShortcutsPopover &&
+        !target?.closest(".shortcuts-popover") &&
+        !target?.closest(".shortcuts-toggle-btn")
+      ) {
+        showShortcutsPopover = false;
       }
     };
     window.addEventListener("storage", onStorage);
+    window.addEventListener("mousedown", onDocClick);
     document.documentElement.lang = lang;
 
     window.addEventListener("beforeunload", handleBeforeUnload);
@@ -810,6 +962,7 @@
 
     return () => {
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("mousedown", onDocClick);
       window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("pagehide", handleBeforeUnload);
       if (unlistenBoard) unlistenBoard();
@@ -821,6 +974,7 @@
   onDestroy(() => {
     if (toastTimer) clearTimeout(toastTimer);
     if (moveTimer) clearTimeout(moveTimer);
+    if (cameraSaveTimer) clearTimeout(cameraSaveTimer);
     destroyEngineSync();
   });
 
@@ -833,137 +987,171 @@
 
 <div class="canvas-shell">
   <header class="canvas-bar">
-    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-      <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
-      <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
-      <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
-      <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
-      <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
-    </svg>
+    <div class="bar-left">
+      <BrandMark />
 
-    <div class="board-controls">
-      <select
-        class="board-select"
-        aria-label="Active board"
-        value={activeBoardId ?? ""}
-        onchange={(e) => {
-          const val = Number.parseInt((e.currentTarget as HTMLSelectElement).value, 10);
-          renamingBoard = false;
-          confirmingDeleteBoard = false;
-          if (Number.isFinite(val)) void loadBoard(val, true);
-        }}
-      >
-        {#each boards as b (b.id)}
-          <option value={b.id}>{b.name} ({b.node_count})</option>
-        {/each}
-      </select>
-
-      {#if creatingBoard}
-        <form
-          class="new-board-form"
-          onsubmit={(e) => {
-            e.preventDefault();
-            void submitNewBoard();
-          }}
-        >
-          <input
-            class="new-board-input"
-            type="text"
-            placeholder={t.boardNamePlaceholder}
-            bind:value={newBoardName}
-            onkeydown={(e) => {
-              if (e.key === "Escape") {
-                creatingBoard = false;
-                newBoardName = "";
-              }
-            }}
-          />
-          <button type="submit" class="bar-btn">{t.createBtn}</button>
-        </form>
-      {:else if renamingBoard}
-        <form
-          class="new-board-form"
-          onsubmit={(e) => {
-            e.preventDefault();
-            void submitRenameBoard();
-          }}
-        >
-          <input
-            class="new-board-input"
-            type="text"
-            placeholder={t.boardNamePlaceholder}
-            bind:value={renameBoardName}
-            onkeydown={(e) => {
-              if (e.key === "Escape") {
-                renamingBoard = false;
-                renameBoardName = "";
-              }
-            }}
-          />
-          <button type="submit" class="bar-btn">{t.saveBtn}</button>
-          <button type="button" class="bar-btn" onclick={() => (renamingBoard = false)}>
-            {t.cancelBtn}
-          </button>
-        </form>
-      {:else}
+      <div class="board-menu-wrap">
         <button
           type="button"
-          class="bar-btn"
+          class="board-menu-trigger"
+          aria-label={t.boardMenuAria}
+          aria-expanded={showBoardMenu}
           onclick={() => {
-            renamingBoard = false;
-            confirmingDeleteBoard = false;
-            creatingBoard = true;
+            showBoardMenu = !showBoardMenu;
+            if (!showBoardMenu) {
+              creatingBoard = false;
+              renamingBoard = false;
+              confirmingDeleteBoard = false;
+            }
           }}
         >
-          {t.newBoardBtn}
+          <span>{activeBoard?.name ?? "Fovea"}</span>
+          {#if activeBoard}
+            <span class="board-menu-count">({activeBoard.node_count})</span>
+          {/if}
+          <span class="board-menu-caret" aria-hidden="true">▾</span>
         </button>
-        {#if activeBoard}
-          <button
-            type="button"
-            class="bar-btn"
-            title={t.renameBoardTitle}
-            onclick={startRenameBoard}
-          >
-            {t.renameBoardBtn}
-          </button>
-        {/if}
-        {#if boards.length > 1 && activeBoard}
-          <button
-            type="button"
-            class={["bar-btn", "danger-btn", confirmingDeleteBoard && "danger-btn-confirm"]}
-            title={t.deleteBoardTitle}
-            onblur={() => (confirmingDeleteBoard = false)}
-            onclick={() => void handleDeleteBoard()}
-          >
-            {confirmingDeleteBoard ? t.confirmDeleteBoard : t.deleteBoardBtn}
-          </button>
-        {/if}
-      {/if}
 
+        {#if showBoardMenu}
+          <div class="board-menu-popover" role="menu" aria-label={t.boardMenuAria}>
+            <span class="menu-section-label">{t.boardsListLabel}</span>
+            {#each boards as b (b.id)}
+              <button
+                type="button"
+                role="menuitem"
+                class={["menu-item", b.id === activeBoardId && "active"]}
+                onclick={() => {
+                  renamingBoard = false;
+                  confirmingDeleteBoard = false;
+                  showBoardMenu = false;
+                  void loadBoard(b.id, true);
+                }}
+              >
+                <span>{b.name}</span>
+                <span class="menu-count">{b.node_count}</span>
+              </button>
+            {/each}
+
+            <div class="menu-divider"></div>
+            <span class="menu-section-label">{t.boardActionsLabel}</span>
+
+            {#if creatingBoard}
+              <form
+                class="menu-inline-form"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  void submitNewBoard();
+                  showBoardMenu = false;
+                }}
+              >
+                <input
+                  class="new-board-input"
+                  type="text"
+                  placeholder={t.boardNamePlaceholder}
+                  bind:value={newBoardName}
+                />
+                <div class="menu-form-actions">
+                  <button type="submit" class="primary-action">{t.createBtn}</button>
+                  <button type="button" class="text-action" onclick={() => (creatingBoard = false)}>
+                    {t.cancelBtn}
+                  </button>
+                </div>
+              </form>
+            {:else if renamingBoard}
+              <form
+                class="menu-inline-form"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  void submitRenameBoard();
+                  showBoardMenu = false;
+                }}
+              >
+                <input
+                  class="new-board-input"
+                  type="text"
+                  placeholder={t.boardNamePlaceholder}
+                  bind:value={renameBoardName}
+                />
+                <div class="menu-form-actions">
+                  <button type="submit" class="primary-action">{t.saveBtn}</button>
+                  <button type="button" class="text-action" onclick={() => (renamingBoard = false)}>
+                    {t.cancelBtn}
+                  </button>
+                </div>
+              </form>
+            {:else}
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                onclick={() => {
+                  renamingBoard = false;
+                  confirmingDeleteBoard = false;
+                  creatingBoard = true;
+                }}
+              >
+                <span>{t.newBoardBtn}</span>
+              </button>
+              {#if activeBoard}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="menu-item"
+                  onclick={startRenameBoard}
+                >
+                  <span>{t.renameBoardBtn}</span>
+                </button>
+              {/if}
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                onclick={() => {
+                  showBoardMenu = false;
+                  void populateCurrentBoard();
+                }}
+              >
+                <span>{t.addAllIndexed}</span>
+              </button>
+              {#if boards.length > 1 && activeBoard}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="menu-item danger"
+                  onblur={() => (confirmingDeleteBoard = false)}
+                  onclick={() => void handleDeleteBoard()}
+                >
+                  <span>{confirmingDeleteBoard ? t.confirmDeleteBoard : t.deleteBoardBtn}</span>
+                </button>
+              {/if}
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      {#if telemetry.selectedCount >= 2}
+        <button
+          type="button"
+          class="selection-pill"
+          title={t.alignGridTitle}
+          onclick={alignSelectedCards}
+        >
+          {t.selectedCardsCount(telemetry.selectedCount)} · {t.alignGridBtn}
+        </button>
+      {/if}
+    </div>
+
+    <div class="bar-right">
+      <button type="button" class="ghost-link" onclick={() => void openSpotlightWindow()}>
+        {t.searchBtn}
+      </button>
       <button
         type="button"
         class="primary-action"
         disabled={pickingFiles}
         onclick={() => void addFilesToBoard()}
       >
-        {pickingFiles ? t.addFilesOpening : t.addFiles}
-      </button>
-
-      <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
-        {t.addAllIndexed}
-      </button>
-    </div>
-
-    <div class="bar-right">
-      <div class="segmented" role="group" aria-label="Zoom controls">
-        <button type="button" class="seg-btn" onclick={() => engine?.setZoom(engine.getZoom() * 0.8)}>−</button>
-        <button type="button" class="seg-btn zoom-readout" onclick={() => engine?.setZoom(1)}>{zoomPct}%</button>
-        <button type="button" class="seg-btn" onclick={() => engine?.setZoom(engine.getZoom() * 1.25)}>+</button>
-        <button type="button" class="seg-btn" onclick={() => engine?.fitToBounds()}>{t.fitBtn}</button>
-      </div>
-
-      <button type="button" class="bar-btn" onclick={() => void openSpotlightWindow()}>
-        {t.searchBtn}
+        {pickingFiles ? t.addFilesOpening : `+ ${t.addFiles}`}
       </button>
     </div>
   </header>
@@ -971,22 +1159,51 @@
   <main class="canvas-stage-wrap">
     <div class="canvas-stage" bind:this={stageEl}></div>
 
+    <div
+      class="floating-zoom"
+      role="group"
+      aria-label="Zoom controls"
+      onpointerdown={(e) => e.stopPropagation()}
+      onwheel={(e) => e.stopPropagation()}
+    >
+      <button type="button" class="zoom-btn" onclick={() => engine?.setZoom(engine.getZoom() * 0.8)}>−</button>
+      <button type="button" class="zoom-btn zoom-readout" onclick={() => engine?.setZoom(1)}>{zoomPct}%</button>
+      <button type="button" class="zoom-btn" onclick={() => engine?.setZoom(engine.getZoom() * 1.25)}>+</button>
+      <button type="button" class="zoom-btn" onclick={() => engine?.fitToBounds()}>{t.fitBtn}</button>
+    </div>
+
     {#if telemetry.totalCards === 0 && !telemetry.destroyed}
       <div class="canvas-empty">
-        <h2>{t.boardEmptyTitle}</h2>
-        <p>{t.boardEmptyBody}</p>
-        <div class="canvas-empty-actions">
-          <button
-            type="button"
-            class="primary-action"
-            disabled={pickingFiles}
-            onclick={() => void addFilesToBoard()}
-          >
-            {pickingFiles ? t.addFilesOpening : t.addFiles}
-          </button>
-          <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
-            {t.addAllFromLibrary}
-          </button>
+        <div class="canvas-empty-hero">
+          <h2>{t.boardEmptyTitle}</h2>
+          <p>{t.boardEmptyBody}</p>
+          <div class="canvas-empty-actions">
+            <button
+              type="button"
+              class="primary-action"
+              disabled={pickingFiles}
+              onclick={() => void addFilesToBoard()}
+            >
+              {pickingFiles ? t.addFilesOpening : t.addFiles}
+            </button>
+            <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
+              {t.addAllFromLibrary}
+            </button>
+          </div>
+        </div>
+        <div class="canvas-empty-strip" role="list">
+          <div class="canvas-empty-col" role="listitem">
+            <strong>{t.boardEmptyCol1Title}</strong>
+            <span>{t.boardEmptyCol1Body}</span>
+          </div>
+          <div class="canvas-empty-col" role="listitem">
+            <strong>{t.boardEmptyCol2Title}</strong>
+            <span>{t.boardEmptyCol2Body}</span>
+          </div>
+          <div class="canvas-empty-col" role="listitem">
+            <strong>{t.boardEmptyCol3Title}</strong>
+            <span>{t.boardEmptyCol3Body}</span>
+          </div>
         </div>
       </div>
     {/if}
@@ -1033,7 +1250,7 @@
   <footer class="status-footer">
     <div class="footer-left">
       <span>
-        {telemetry.totalCards} {telemetry.totalCards === 1 ? t.cardSingular : t.cardPlural} · {telemetry.visibleCards} {t.visibleWord} · LOD {telemetry.lodTier} ({telemetry.lodLabel}) · {vramMb.toFixed(1)} / {vramBudgetMb.toFixed(0)} MB VRAM
+        {telemetry.totalCards} {telemetry.totalCards === 1 ? t.cardSingular : t.cardPlural} · {telemetry.visibleCards} {t.visibleWord}{#if showDiagnostics} · LOD {telemetry.lodTier} ({telemetry.lodLabel}) · {vramMb.toFixed(1)} / {vramBudgetMb.toFixed(0)} MB VRAM · {Math.round(telemetry.fps)} FPS{/if}
       </span>
       {#if progress?.active}
         <span class="footer-indexing">
@@ -1046,14 +1263,96 @@
     </div>
 
     <div class="footer-right">
-      <span class="footer-hints">{t.boardHints}</span>
+      <button
+        type="button"
+        class="footer-btn shortcuts-toggle-btn"
+        aria-expanded={showShortcutsPopover}
+        onclick={() => (showShortcutsPopover = !showShortcutsPopover)}
+      >
+        {t.shortcutsBtn}
+      </button>
       <div class="lang-toggle" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
         <button type="button" class="lang-btn" aria-pressed={lang === "en"} onclick={() => setLang("en")}>EN</button>
         <button type="button" class="lang-btn" aria-pressed={lang === "es"} onclick={() => setLang("es")}>ES</button>
       </div>
-      <button type="button" class="theme-toggle" onclick={cycleTheme} title={t.themeToggleTitle}>
-        {themeLabel(theme)}
-      </button>
+      <select
+        class="theme-select"
+        aria-label={t.themeToggleTitle}
+        title={t.themeToggleTitle}
+        value={theme}
+        onchange={(e) => {
+          const val = normalizeTheme((e.currentTarget as HTMLSelectElement).value);
+          if (val) applyTheme(val);
+        }}
+      >
+        <option value="gallery">{t.themeGallery}</option>
+        <option value="paper">{t.themePaper}</option>
+        <option value="charcoal">{t.themeCharcoal}</option>
+      </select>
     </div>
+
+    {#if showShortcutsPopover}
+      <div class="shortcuts-popover" role="dialog" aria-label={t.shortcutsTitle}>
+        <div class="shortcuts-head">
+          <h3 class="shortcuts-title">{t.shortcutsTitle}</h3>
+          <button
+            type="button"
+            class="popover-close"
+            aria-label={t.quickLookClose}
+            onclick={() => (showShortcutsPopover = false)}
+          >
+            ×
+          </button>
+        </div>
+
+        <div class="shortcut-group">
+          <span class="shortcut-group-label">{t.scGroupCanvas}</span>
+          <div class="shortcut-row">
+            <span>{t.scPanCanvas}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Drag</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scZoomCanvas}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Wheel</kbd><kbd class="keycap">+</kbd><kbd class="keycap">−</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scFitCanvas}</span>
+            <span class="shortcut-keys"><kbd class="keycap">0</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scPasteItem}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">V</kbd></span>
+          </div>
+        </div>
+
+        <div class="shortcut-group">
+          <span class="shortcut-group-label">{t.scGroupSelection}</span>
+          <div class="shortcut-row">
+            <span>{t.scMarqueeSelect}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Shift</kbd><kbd class="keycap">Drag</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scAlignGrid}</span>
+            <span class="shortcut-keys"><kbd class="keycap">G</kbd></span>
+          </div>
+        </div>
+
+        <div class="shortcut-group">
+          <span class="shortcut-group-label">{t.scGroupWindow}</span>
+          <div class="shortcut-row">
+            <span>{t.scToggleDiag}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Shift</kbd><kbd class="keycap">D</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scHideWindow}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Esc</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scQuitApp}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Q</kbd></span>
+          </div>
+        </div>
+      </div>
+    {/if}
   </footer>
 </div>

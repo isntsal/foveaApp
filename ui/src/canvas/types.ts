@@ -1,6 +1,6 @@
-export type AssetKind = "image" | "pdf" | "text";
+export type { ThemeChoice } from "../theme.ts";
 
-export type ThemeChoice = "paper" | "charcoal" | "auto";
+export type AssetKind = "image" | "pdf" | "text";
 
 export type LodTier = 0 | 1 | 2;
 
@@ -31,11 +31,14 @@ export interface CanvasCard {
 export interface ThemePalette {
   bg: number;
   surface: number;
-  surfaceSubtle: number;
+  elevated: number;
+  surfaceTint: number;
   border: number;
+  borderStrong: number;
   ink: number;
   inkMuted: number;
   accent: number;
+  isDark: boolean;
 }
 
 export interface SelectedCardRect {
@@ -61,6 +64,8 @@ export interface CanvasTelemetry {
   vramBytes: number;
   vramPeakBytes: number;
   vramBudgetBytes: number;
+  dotGridVramBytes: number;
+  shadowVramBytes: number;
   cachedTextures: number;
   evictionCount: number;
   inFlightLoads: number;
@@ -70,6 +75,7 @@ export interface CanvasTelemetry {
   cameraX: number;
   cameraY: number;
   selectedCardId: number | null;
+  selectedCount: number;
   destroyed: boolean;
   contextLost: boolean;
 }
@@ -80,6 +86,13 @@ export interface CardTextureProvider {
     size: ThumbSize,
     signal: AbortSignal,
   ): Promise<ImageBitmap>;
+}
+
+function isColorDark(rgb: number): boolean {
+  const r = (rgb >> 16) & 0xff;
+  const g = (rgb >> 8) & 0xff;
+  const b = rgb & 0xff;
+  return (r * 0.299 + g * 0.587 + b * 0.114) < 128;
 }
 
 export function resolvePaletteFromCss(): ThemePalette {
@@ -98,13 +111,17 @@ export function resolvePaletteFromCss(): ThemePalette {
     const parsed = Number.parseInt(full, 16);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
+  const bg = readHex("--bg-base", 0xf2f4f5);
   return {
-    bg: readHex("--bg", 0xf3f1ec),
-    surface: readHex("--surface", 0xfaf9f6),
-    surfaceSubtle: readHex("--surface-subtle", 0xeae6dd),
-    border: readHex("--border", 0xd9d4c8),
-    ink: readHex("--ink", 0x171816),
-    inkMuted: readHex("--ink-muted", 0x58564f),
-    accent: readHex("--accent", 0x1f5e4b),
+    bg,
+    surface: readHex("--bg-surface", 0xffffff),
+    elevated: readHex("--bg-elevated", 0xffffff),
+    surfaceTint: readHex("--surface-tint", 0xeef1f3),
+    border: readHex("--border-subtle", 0xdde2e6),
+    borderStrong: readHex("--border-strong", 0xbfc7ce),
+    ink: readHex("--ink", 0x121619),
+    inkMuted: readHex("--ink-muted", 0x525c65),
+    accent: readHex("--accent", 0x185e4b),
+    isDark: isColorDark(bg),
   };
 }

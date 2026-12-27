@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SpatialIndex } from "./spatialIndex.ts";
+import { computeAlignedGridPositions, SpatialIndex } from "./spatialIndex.ts";
 import { TextureCache, type ManagedTexture } from "./textureCache.ts";
 import type { CanvasCard } from "./types.ts";
 
@@ -181,4 +181,27 @@ test("TextureCache dispatches lowest distance priority first and promotes re-req
 
   assert.deepEqual(started, ["initial", "far_orig", "mid"]);
   cache.clearAndDestroyAll();
+});
+
+test("computeAlignedGridPositions produces non-overlapping grid anchored at min corner", () => {
+  const cards = [
+    makeCard(10, 420, 310, 260, 210),
+    makeCard(11, 100, 120, 260, 210),
+    makeCard(12, 180, 140, 260, 210),
+    makeCard(13, 500, 130, 260, 210),
+  ];
+  const aligned = computeAlignedGridPositions(cards, 24);
+  assert.equal(aligned.length, 4);
+  assert.equal(Math.min(...aligned.map((p) => p.x)), 100);
+  assert.equal(Math.min(...aligned.map((p) => p.y)), 120);
+
+  for (let i = 0; i < aligned.length; i++) {
+    for (let j = i + 1; j < aligned.length; j++) {
+      const a = aligned[i];
+      const b = aligned[j];
+      const overlapX = a.x < b.x + 260 && a.x + 260 > b.x;
+      const overlapY = a.y < b.y + 210 && a.y + 210 > b.y;
+      assert.equal(overlapX && overlapY, false, `cards ${a.id} and ${b.id} overlap`);
+    }
+  }
 });

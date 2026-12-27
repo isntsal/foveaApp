@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { commands, events } from "../bindings";
+  import BrandMark from "../components/BrandMark.svelte";
   import {
     loadSavedLang,
     localizeDownloadStage,
@@ -9,19 +10,25 @@
     STRINGS,
     type LangChoice,
   } from "../i18n";
+  import {
+    applyThemeChoice,
+    loadSavedTheme,
+    normalizeTheme,
+    parsePreviewThemeParam,
+    THEME_STORAGE_KEY,
+    type ThemeChoice,
+  } from "../theme";
   import type {
     ModelDownloadProgress_Serialize as ModelDownloadProgress,
     ModelFileStatus,
   } from "../bindings";
-
-  type ThemeChoice = "paper" | "charcoal" | "auto";
 
   let { onReady }: { onReady?: () => void } = $props();
 
   const isTauri =
     typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-  let theme = $state<ThemeChoice>("paper");
+  let theme = $state<ThemeChoice>(loadSavedTheme());
   let lang = $state<LangChoice>(loadSavedLang());
   const t = $derived(STRINGS[lang]);
   let files = $state<ModelFileStatus[]>([]);
@@ -42,34 +49,14 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  function applyTheme(next: ThemeChoice) {
+  function setTheme(next: ThemeChoice, persist = true) {
     theme = next;
-    try {
-      localStorage.setItem("fovea-theme", next);
-    } catch {
-      // ignore storage errors
-    }
-    if (next === "paper") {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.setAttribute("data-theme", next);
-    }
-  }
-
-  function cycleTheme() {
-    const order: ThemeChoice[] = ["paper", "charcoal", "auto"];
-    applyTheme(order[(order.indexOf(theme) + 1) % order.length]);
+    applyThemeChoice(next, persist);
   }
 
   function setLang(next: LangChoice) {
     lang = next;
     saveLang(next);
-  }
-
-  function themeLabel(choice: ThemeChoice): string {
-    if (choice === "paper") return t.themePaper;
-    if (choice === "charcoal") return t.themeCharcoal;
-    return t.themeAuto;
   }
 
   const pct = $derived(
@@ -109,27 +96,27 @@
       },
       {
         id: "ocr_det",
-        filename: "pp-ocrv5_mobile_det.onnx",
-        role: "OCR detector (PP-OCRv5)",
-        size_bytes: 4_820_000,
+        filename: "pp-ocrv6_small_det.onnx",
+        role: "OCR detector (PP-OCRv6 Small)",
+        size_bytes: 9_880_512,
         downloaded_bytes: 0,
         present: false,
         verified: false,
       },
       {
         id: "ocr_rec",
-        filename: "latin_pp-ocrv5_mobile_rec.onnx",
-        role: "OCR recognizer (Latin EN/ES)",
-        size_bytes: 8_070_000,
+        filename: "pp-ocrv6_small_rec.onnx",
+        role: "OCR recognizer (PP-OCRv6 Small EN/ES)",
+        size_bytes: 21_159_378,
         downloaded_bytes: 0,
         present: false,
         verified: false,
       },
       {
         id: "ocr_dict",
-        filename: "ppocrv5_latin_dict.txt",
-        role: "OCR character table",
-        size_bytes: 30_000,
+        filename: "ppocrv6_dict.txt",
+        role: "OCR character table (PP-OCRv6 50 langs)",
+        size_bytes: 74_947,
         downloaded_bytes: 0,
         present: false,
         verified: false,
@@ -205,7 +192,7 @@
       files = files.map((f) => {
         if (f.filename !== p.current_file) return f;
         const done = Math.min(f.size_bytes, p.file_bytes_done ?? 0);
-        const verified = p.current_stage === "Verified" || done >= f.size_bytes && p.completed;
+        const verified = p.current_stage === "Verified" || (done >= f.size_bytes && p.completed);
         return {
           ...f,
           downloaded_bytes: done,
@@ -228,14 +215,13 @@
   }
 
   onMount(() => {
-    try {
-      const saved = (localStorage.getItem("fovea-theme") ??
-        localStorage.getItem("memex-theme")) as ThemeChoice | null;
-      if (saved === "paper" || saved === "charcoal" || saved === "auto") {
-        applyTheme(saved);
-      }
-    } catch {
-      // ignore storage errors
+    setTheme(loadSavedTheme(), false);
+
+    if (!isTauri) {
+      const qTheme = parsePreviewThemeParam(window.location.search);
+      if (qTheme) setTheme(qTheme, false);
+      const qLang = new URLSearchParams(window.location.search).get("lang");
+      if (qLang === "en" || qLang === "es") setLang(qLang);
     }
 
     void refreshStatus();
@@ -254,6 +240,9 @@
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === "fovea-lang" && (ev.newValue === "en" || ev.newValue === "es")) {
         lang = ev.newValue;
+      } else if (ev.key === THEME_STORAGE_KEY) {
+        const next = normalizeTheme(ev.newValue);
+        if (next) setTheme(next, false);
       }
     };
     window.addEventListener("storage", onStorage);
@@ -268,13 +257,7 @@
 
 <div class="setup-shell">
   <header class="setup-header">
-    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-      <rect x="6" y="4" width="19" height="14" fill="var(--border)" />
-      <rect x="4" y="8" width="19" height="15" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5" />
-      <rect x="8" y="13" width="11" height="2" fill="var(--ink)" />
-      <rect x="8" y="17.5" width="7" height="2" fill="var(--ink-muted)" />
-      <rect x="4" y="25.5" width="24" height="3.2" fill="var(--accent)" />
-    </svg>
+    <BrandMark />
     <span class="setup-brand">Fovea</span>
   </header>
 
@@ -288,14 +271,14 @@
       <div class="progress-block">
         <div class="progress-meta">
           <span>{localizeDownloadStage(currentStage, lang)}{currentFile ? ` · ${currentFile}` : ""}</span>
-          <span>{formatMb(downloadedBytes)} / {formatMb(totalBytes)} ({pct}%)</span>
+          <span class="tabular">{formatMb(downloadedBytes)} / {formatMb(totalBytes)} ({pct}%)</span>
         </div>
         <div class="progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
           <div class="progress-fill" style:width="{pct}%"></div>
         </div>
       </div>
 
-      <div class="manifest-table" role="table" aria-label="Model artifacts">
+      <div class="manifest-list" role="table" aria-label="Model artifacts">
         {#each files as f (f.filename)}
           <div class="manifest-row" role="row">
             <div class="row-primary" role="cell">
@@ -334,19 +317,45 @@
         {/if}
         <span class="source-note">{t.setupSource} {manifestUrl}</span>
       </div>
+
+      <div class="setup-pillars" role="list">
+        <div class="setup-pillar" role="listitem">
+          <strong class="pillar-title">{t.setupCol1Title}</strong>
+          <p class="pillar-body">{t.setupCol1Body}</p>
+        </div>
+        <div class="setup-pillar" role="listitem">
+          <strong class="pillar-title">{t.setupCol2Title}</strong>
+          <p class="pillar-body">{t.setupCol2Body}</p>
+        </div>
+        <div class="setup-pillar" role="listitem">
+          <strong class="pillar-title">{t.setupCol3Title}</strong>
+          <p class="pillar-body">{t.setupCol3Body}</p>
+        </div>
+      </div>
     </section>
   </main>
 
   <footer class="setup-footer">
     <span>{t.setupFooter}</span>
-    <div style="display:flex;align-items:center;gap:8px;">
+    <div class="footer-controls">
       <div class="lang-toggle" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
         <button type="button" class="lang-btn" aria-pressed={lang === "en"} onclick={() => setLang("en")}>EN</button>
         <button type="button" class="lang-btn" aria-pressed={lang === "es"} onclick={() => setLang("es")}>ES</button>
       </div>
-      <button type="button" class="theme-toggle" onclick={cycleTheme} title={t.themeToggleTitle}>
-        {themeLabel(theme)}
-      </button>
+      <select
+        class="theme-select"
+        aria-label={t.themeToggleTitle}
+        title={t.themeToggleTitle}
+        value={theme}
+        onchange={(e) => {
+          const val = normalizeTheme((e.currentTarget as HTMLSelectElement).value);
+          if (val) setTheme(val);
+        }}
+      >
+        <option value="gallery">{t.themeGallery}</option>
+        <option value="paper">{t.themePaper}</option>
+        <option value="charcoal">{t.themeCharcoal}</option>
+      </select>
     </div>
   </footer>
 </div>
