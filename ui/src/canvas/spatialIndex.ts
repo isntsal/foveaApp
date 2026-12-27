@@ -140,3 +140,30 @@ export class SpatialIndex {
     this.nextOrder = 1;
   }
 }
+
+/**
+ * Pure helper that arranges a group of cards into a non-overlapping contact-sheet grid
+ * anchored at the selection's `(minX, minY)` bounding corner.
+ */
+export function computeAlignedGridPositions(
+  cards: ReadonlyArray<CanvasCard>,
+  gap = 24,
+): Array<{ id: number; x: number; y: number }> {
+  if (cards.length === 0) return [];
+  const minX = Math.min(...cards.map((c) => c.x));
+  const minY = Math.min(...cards.map((c) => c.y));
+  const cellW = Math.max(...cards.map((c) => c.w)) + gap;
+  const cellH = Math.max(...cards.map((c) => c.h)) + gap;
+  const cols = Math.max(1, Math.ceil(Math.sqrt(cards.length * 1.25)));
+
+  const sorted = [...cards].sort((a, b) => {
+    const rowDiff = Math.round(a.y / 80) - Math.round(b.y / 80);
+    return rowDiff !== 0 ? rowDiff : a.x - b.x || a.id - b.id;
+  });
+
+  return sorted.map((c, idx) => ({
+    id: c.id,
+    x: minX + (idx % cols) * cellW,
+    y: minY + Math.floor(idx / cols) * cellH,
+  }));
+}

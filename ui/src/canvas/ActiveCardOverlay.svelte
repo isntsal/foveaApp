@@ -37,9 +37,9 @@
     }
   });
 
-  const PANEL_W = 304;
+  const PANEL_W = 308;
   const MARGIN = 12;
-  let panelH = $state(320);
+  let panelH = $state(340);
 
   const pos = $derived.by(() => {
     const rightSpace = selection.viewportW - (selection.screenX + selection.screenW + MARGIN);
@@ -56,18 +56,24 @@
     return { left, top };
   });
 
-  const displayMeta = $derived.by(() => {
+  const formatLabel = $derived.by(() => {
     const c = selection.card;
     if (c.kind === "pdf") {
       return c.pageCount
-        ? t.pageOf(c.unitIndex + 1, c.pageCount)
-        : `p. ${c.unitIndex + 1}`;
+        ? `${t.formatPdf} · ${c.unitIndex + 1}/${c.pageCount}`
+        : `${t.formatPdf} · p. ${c.unitIndex + 1}`;
     }
-    if (c.width && c.height) {
-      return `${c.width} × ${c.height}`;
-    }
-    return t.textNote;
+    if (c.kind === "text") return t.formatText;
+    return t.formatImage;
   });
+
+  const dimLabel = $derived(
+    selection.card.width && selection.card.height
+      ? `${selection.card.width} × ${selection.card.height}`
+      : "—",
+  );
+
+  const hasSavedNote = $derived(Boolean(noteDraft.trim()));
 
   const excerptText = $derived(
     (detail?.extracted_text || selection.card.snippet || "").trim(),
@@ -106,11 +112,23 @@
     <div class="overlay-titles">
       <h2 class="overlay-title">{selection.card.title}</h2>
       <p class="overlay-path">{selection.card.relPath}</p>
-      <p class="overlay-meta">{displayMeta}</p>
     </div>
     <button type="button" class="overlay-close" onclick={onClose} aria-label={t.closeInspectorAria}>
       ×
     </button>
+  </div>
+
+  <div class="double-rule" aria-hidden="true"></div>
+
+  <div class="overlay-colophon">
+    <div class="overlay-cell">
+      <span class="overlay-cell-label">{t.colBoardFormat}</span>
+      <span class="overlay-cell-val">{formatLabel}</span>
+    </div>
+    <div class="overlay-cell">
+      <span class="overlay-cell-label">{t.colBoardDim}</span>
+      <span class="overlay-cell-val">{dimLabel}</span>
+    </div>
   </div>
 
   {#if excerptText}
@@ -118,7 +136,10 @@
   {/if}
 
   <label class="overlay-note-wrap">
-    <span class="overlay-note-label">{t.noteLabel}</span>
+    <span class={["overlay-note-label", hasSavedNote && "has-note"]}>
+      {#if hasSavedNote}<span class="note-dot" aria-hidden="true"></span>{/if}
+      {t.noteLabel}
+    </span>
     <input
       class="overlay-note-input"
       type="text"

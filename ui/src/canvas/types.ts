@@ -36,6 +36,7 @@ export interface ThemePalette {
   ink: number;
   inkMuted: number;
   accent: number;
+  lacquerAmber: number;
 }
 
 export interface SelectedCardRect {
@@ -61,6 +62,7 @@ export interface CanvasTelemetry {
   vramBytes: number;
   vramPeakBytes: number;
   vramBudgetBytes: number;
+  dotGridVramBytes: number;
   cachedTextures: number;
   evictionCount: number;
   inFlightLoads: number;
@@ -70,6 +72,7 @@ export interface CanvasTelemetry {
   cameraX: number;
   cameraY: number;
   selectedCardId: number | null;
+  selectedCount: number;
   destroyed: boolean;
   contextLost: boolean;
 }
@@ -99,12 +102,13 @@ export function resolvePaletteFromCss(): ThemePalette {
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   return {
-    bg: readHex("--bg", 0xf3f1ec),
-    surface: readHex("--surface", 0xfaf9f6),
-    surfaceSubtle: readHex("--surface-subtle", 0xeae6dd),
-    border: readHex("--border", 0xd9d4c8),
+    bg: readHex("--bg", 0xefeae0),
+    surface: readHex("--surface", 0xfaf8f3),
+    surfaceSubtle: readHex("--surface-subtle", 0xe5dfd3),
+    border: readHex("--border", 0xcfc8b8),
     ink: readHex("--ink", 0x171816),
-    inkMuted: readHex("--ink-muted", 0x58564f),
-    accent: readHex("--accent", 0x1f5e4b),
+    inkMuted: readHex("--ink-muted", 0x525049),
+    accent: readHex("--accent", 0x1b5e49),
+    lacquerAmber: readHex("--lacquer-amber", 0x8a5e14),
   };
 }

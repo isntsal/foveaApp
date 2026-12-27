@@ -7,8 +7,9 @@ import {
   ImageSource,
   Sprite,
   Texture,
+  TilingSprite,
 } from "pixi.js";
-import { SpatialIndex } from "./spatialIndex.ts";
+import { computeAlignedGridPositions, SpatialIndex } from "./spatialIndex.ts";
 import {
   DEFAULT_VRAM_BUDGET_BYTES,
   DefaultThumbProvider,
@@ -30,6 +31,9 @@ const MAX_ZOOM = 3.0;
 const LOD1_THRESHOLD = 0.25;
 const LOD2_THRESHOLD = 0.85;
 const CAPTION_BAR_H = 26;
+const MAT_PAD = 6;
+const DOT_GRID_SIZE = 32;
+const DOT_GRID_VRAM_BYTES = DOT_GRID_SIZE * DOT_GRID_SIZE * 4;
 const FRAME_SAMPLES = 90;
 const FONT_NAME = "FoveaEditorial";
 
@@ -61,6 +65,7 @@ class CardSlot {
   readonly mediaBg = new Sprite(Texture.WHITE);
   readonly media = new Sprite(Texture.EMPTY);
   readonly divider = new Sprite(Texture.WHITE);
+  readonly noteBadge = new Sprite(Texture.WHITE);
   readonly textLines: Sprite[] = [];
   readonly caption: BitmapText;
 
@@ -70,9 +75,18 @@ class CardSlot {
   lastHeight = -1;
   lastTitle = "";
   lastKind = "";
+  lastHasNote = false;
 
   constructor() {
-    this.root.addChild(this.frame, this.plate, this.mediaBg, this.media, this.divider);
+    this.root.addChild(
+      this.frame,
+      this.plate,
+      this.mediaBg,
+      this.media,
+      this.divider,
+      this.noteBadge,
+    );
+    this.noteBadge.visible = false;
     for (let i = 0; i < 4; i++) {
       const bar = new Sprite(Texture.WHITE);
       bar.visible = false;
@@ -105,6 +119,8 @@ export interface CanvasEngineCallbacks {
   onTelemetry: (t: CanvasTelemetry) => void;
   onSelectionChange: (rect: SelectedCardRect | null) => void;
   onCardMoved: (card: CanvasCard) => void;
+  onCardsMoved?: (cards: CanvasCard[]) => void;
+  onCameraChange?: (cam: { cameraX: number; cameraY: number; zoom: number }) => void;
   onCardOpen: (card: CanvasCard) => void;
 }
 
@@ -123,6 +139,11 @@ export class SpatialCanvasEngine {
   private readonly callbacks: CanvasEngineCallbacks;
   private readonly index = new SpatialIndex();
   private readonly world = new Container();
+  private readonly marqueeLayer = new Container();
+  private readonly marqueeFill = new Sprite(Texture.WHITE);
+  private readonly marqueeEdges: Sprite[] = [];
+  private dotGrid: TilingSprite | null = null;
+  private dotGridTexture: Texture | null = null;
   private readonly textureCache: TextureCache<Texture>;
 
   private readonly freeSlots: CardSlot[] = [];
@@ -136,14 +157,17 @@ export class SpatialCanvasEngine {
   private cameraY = 40;
   private zoom = 0.55;
   private selectedCardId: number | null = null;
+  private readonly selectedCardIds = new Set<number>();
 
   // Interaction state
-  private draggingMode: "none" | "pan" | "card" = "none";
+  private draggingMode: "none" | "pan" | "card" | "marquee" = "none";
   private dragStartX = 0;
   private dragStartY = 0;
   private dragOriginX = 0;
   private dragOriginY = 0;
   private dragCard: CanvasCard | null = null;
+  private readonly dragMultiOrigins = new Map<number, { x: number; y: number }>();
+  private marqueeRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
   private dragMoved = false;
   private spaceHeld = false;
   private lastClickTime = 0;
@@ -246,7 +270,43 @@ export class SpatialCanvasEngine {
     });
     this.fontInstalled = true;
 
-    app.stage.addChild(this.world);
+    // 32x32 editorial dot grid tile (4 KB VRAM total, single TilingSprite behind world).
+    const dotCanvas = document.createElement("canvas");
+    dotCanvas.width = DOT_GRID_SIZE;
+    dotCanvas.height = DOT_GRID_SIZE;
+    const dctx = dotCanvas.getContext("2d");
+    if (dctx) {
+      dctx.clearRect(0, 0, DOT_GRID_SIZE, DOT_GRID_SIZE);
+      dctx.fillStyle = "#ffffff";
+      dctx.fillRect(15, 15, 2, 2);
+    }
+    const dotSrc = new ImageSource({
+      resource: dotCanvas,
+      autoGenerateMipmaps: false,
+      scaleMode: "nearest",
+    });
+    const dotTex = new Texture({ source: dotSrc });
+    this.dotGridTexture = dotTex;
+    const grid = new TilingSprite({
+      texture: dotTex,
+      width: this.viewportSize().w,
+      height: this.viewportSize().h,
+    });
+    grid.tint = this.palette.border;
+    grid.alpha = 0.5;
+    this.dotGrid = grid;
+
+    // Marquee overlay (reused pure-white sprites, 0 extra VRAM).
+    this.marqueeLayer.visible = false;
+    this.marqueeFill.alpha = 0.12;
+    this.marqueeLayer.addChild(this.marqueeFill);
+    for (let i = 0; i < 4; i++) {
+      const edge = new Sprite(Texture.WHITE);
+      this.marqueeEdges.push(edge);
+      this.marqueeLayer.addChild(edge);
+    }
+
+    app.stage.addChild(grid, this.world, this.marqueeLayer);
     this.attachListeners(app.canvas);
 
     this.lastFrameTs = performance.now();
@@ -260,6 +320,9 @@ export class SpatialCanvasEngine {
   setCards(cards: CanvasCard[], fitView = true): void {
     this.releaseAllSlots();
     this.index.load(cards);
+    for (const id of Array.from(this.selectedCardIds)) {
+      if (!this.index.getCard(id)) this.selectedCardIds.delete(id);
+    }
     if (this.selectedCardId !== null && !this.index.getCard(this.selectedCardId)) {
       this.selectedCardId = null;
       this.callbacks.onSelectionChange(null);
@@ -274,6 +337,7 @@ export class SpatialCanvasEngine {
 
   removeCard(cardId: number): void {
     this.index.removeCard(cardId);
+    this.selectedCardIds.delete(cardId);
     const slot = this.activeSlots.get(cardId);
     if (slot) {
       this.recycleSlot(slot);
@@ -291,7 +355,47 @@ export class SpatialCanvasEngine {
     const card = this.index.getCard(cardId);
     if (card) {
       card.note = note;
+      this.dirty = true;
     }
+  }
+
+  getCamera(): { cameraX: number; cameraY: number; zoom: number } {
+    return { cameraX: this.cameraX, cameraY: this.cameraY, zoom: this.zoom };
+  }
+
+  getViewportCenterWorld(): { x: number; y: number } {
+    const vp = this.viewportSize();
+    return this.screenToWorld(vp.w * 0.5, vp.h * 0.5);
+  }
+
+  getSelectedCount(): number {
+    return this.selectedCardIds.size;
+  }
+
+  alignSelectedToGrid(): CanvasCard[] {
+    if (this.selectedCardIds.size < 2) return [];
+    const selected: CanvasCard[] = [];
+    for (const id of this.selectedCardIds) {
+      const card = this.index.getCard(id);
+      if (card) selected.push(card);
+    }
+    if (selected.length < 2) return [];
+
+    const positions = computeAlignedGridPositions(selected, 24);
+    const moved: CanvasCard[] = [];
+    for (const pos of positions) {
+      const card = this.index.getCard(pos.id);
+      if (!card) continue;
+      card.x = pos.x;
+      card.y = pos.y;
+      this.index.updateCard(card);
+      moved.push({ ...card });
+    }
+    this.dirty = true;
+    this.syncViewport();
+    this.syncSelectionRect();
+    this.emitTelemetry();
+    return moved;
   }
 
   setTheme(palette: ThemePalette): void {
@@ -319,6 +423,7 @@ export class SpatialCanvasEngine {
     this.cameraY = cy - worldY * this.zoom;
     this.dirty = true;
     this.syncSelectionRect();
+    this.callbacks.onCameraChange?.(this.getCamera());
   }
 
   setCamera(cameraX: number, cameraY: number, zoom: number): void {
@@ -328,6 +433,7 @@ export class SpatialCanvasEngine {
     this.dirty = true;
     this.syncViewport();
     this.syncSelectionRect();
+    this.callbacks.onCameraChange?.(this.getCamera());
     this.emitTelemetry();
   }
 
@@ -339,6 +445,7 @@ export class SpatialCanvasEngine {
       this.cameraY = 40;
       this.zoom = 0.7;
       this.dirty = true;
+      this.callbacks.onCameraChange?.(this.getCamera());
       return;
     }
     const pad = 44;
@@ -352,11 +459,14 @@ export class SpatialCanvasEngine {
     this.cameraY = vp.h * 0.5 - cy * this.zoom;
     this.dirty = true;
     this.syncSelectionRect();
+    this.callbacks.onCameraChange?.(this.getCamera());
   }
 
   selectCard(cardId: number | null): void {
+    this.selectedCardIds.clear();
     this.selectedCardId = cardId;
     if (cardId !== null) {
+      this.selectedCardIds.add(cardId);
       this.index.bringToFront(cardId);
       const slot = this.activeSlots.get(cardId);
       if (slot) {
@@ -405,6 +515,7 @@ export class SpatialCanvasEngine {
       vramBytes: cacheStats.currentBytes,
       vramPeakBytes: cacheStats.peakBytes,
       vramBudgetBytes: cacheStats.budgetBytes,
+      dotGridVramBytes: this.dotGridTexture ? DOT_GRID_VRAM_BYTES : 0,
       cachedTextures: cacheStats.cachedCount,
       evictionCount: cacheStats.evictionCount,
       inFlightLoads: cacheStats.inFlightCount,
@@ -414,6 +525,7 @@ export class SpatialCanvasEngine {
       cameraX: this.cameraX,
       cameraY: this.cameraY,
       selectedCardId: this.selectedCardId,
+      selectedCount: this.selectedCardIds.size,
       destroyed: this.destroyed,
       contextLost: this.contextLost,
     };
@@ -442,6 +554,17 @@ export class SpatialCanvasEngine {
 
     // Unload + destroy all cached GPU textures and ImageBitmaps first.
     this.textureCache.clearAndDestroyAll();
+
+    if (this.dotGrid) {
+      this.dotGrid.removeFromParent();
+      this.dotGrid.destroy();
+      this.dotGrid = null;
+    }
+    if (this.dotGridTexture) {
+      this.dotGridTexture.source.unload();
+      this.dotGridTexture.destroy(true);
+      this.dotGridTexture = null;
+    }
 
     if (this.fontInstalled) {
       try {
@@ -529,6 +652,21 @@ export class SpatialCanvasEngine {
     this.world.position.set(this.cameraX, this.cameraY);
     this.world.scale.set(this.zoom);
 
+    if (this.dotGrid) {
+      this.dotGrid.width = vp.w;
+      this.dotGrid.height = vp.h;
+      this.dotGrid.tint = this.palette.border;
+      if (this.zoom < 0.22) {
+        this.dotGrid.visible = false;
+      } else {
+        this.dotGrid.visible = true;
+        const step = this.zoom < 0.45 ? 2 : 1;
+        this.dotGrid.tileScale.set(this.zoom * step);
+        this.dotGrid.tilePosition.set(this.cameraX, this.cameraY);
+        this.dotGrid.alpha = Math.min(0.55, ((this.zoom - 0.22) / 0.23) * 0.55);
+      }
+    }
+
     const invZoom = 1 / this.zoom;
     const padWorld = 80 * invZoom;
     const minX = -this.cameraX * invZoom - padWorld;
@@ -573,7 +711,7 @@ export class SpatialCanvasEngine {
       slot.cardId = card.id;
       slot.root.position.set(card.x, card.y);
 
-      const isSelected = card.id === this.selectedCardId;
+      const isSelected = this.selectedCardIds.has(card.id) || card.id === this.selectedCardId;
       const bw = isSelected ? selBorderPx : borderPx;
       const frameColor = isSelected ? this.palette.accent : this.palette.border;
       const dominantColor =
@@ -594,13 +732,20 @@ export class SpatialCanvasEngine {
         slot.plate.tint = dominantColor;
         slot.mediaBg.visible = false;
         slot.divider.visible = false;
+        slot.noteBadge.visible = false;
         slot.caption.visible = false;
         for (let l = 0; l < 4; l++) slot.textLines[l].visible = false;
         continue;
       }
 
-      // LOD 1 (256px) and LOD 2 (640px) editorial plate.
-      const mediaH = Math.max(40, card.h - CAPTION_BAR_H);
+      // LOD 1 (256px) and LOD 2 (640px) Mid-Century passe-partout plate (0 extra VRAM).
+      const hasNote = Boolean(card.note && card.note.trim());
+      const mediaX = MAT_PAD;
+      const mediaY = MAT_PAD;
+      const mediaW = Math.max(24, card.w - MAT_PAD * 2);
+      const mediaH = Math.max(32, card.h - CAPTION_BAR_H - MAT_PAD * 2);
+      const dividerY = card.h - CAPTION_BAR_H;
+
       slot.plate.visible = true;
       slot.plate.position.set(0, 0);
       slot.plate.width = card.w;
@@ -608,8 +753,8 @@ export class SpatialCanvasEngine {
       slot.plate.tint = this.palette.surface;
 
       slot.mediaBg.visible = true;
-      slot.mediaBg.position.set(0, 0);
-      slot.mediaBg.width = card.w;
+      slot.mediaBg.position.set(mediaX, mediaY);
+      slot.mediaBg.width = mediaW;
       slot.mediaBg.height = mediaH;
       slot.mediaBg.tint =
         card.kind === "text"
@@ -617,22 +762,38 @@ export class SpatialCanvasEngine {
           : this.palette.surfaceSubtle;
 
       slot.divider.visible = true;
-      slot.divider.position.set(0, mediaH);
-      slot.divider.width = card.w;
+      slot.divider.position.set(MAT_PAD, dividerY);
+      slot.divider.width = mediaW;
       slot.divider.height = Math.max(1, borderPx * 0.75);
       slot.divider.tint = this.palette.border;
 
-      if (slot.lastTitle !== card.title || slot.lastWidth !== card.w) {
-        const maxChars = Math.max(10, Math.floor((card.w - 16) / 8.1));
+      if (hasNote) {
+        slot.noteBadge.visible = true;
+        slot.noteBadge.position.set(card.w - MAT_PAD - 7, dividerY + 10);
+        slot.noteBadge.width = 6;
+        slot.noteBadge.height = 6;
+        slot.noteBadge.tint = this.palette.lacquerAmber;
+      } else {
+        slot.noteBadge.visible = false;
+      }
+
+      if (
+        slot.lastTitle !== card.title ||
+        slot.lastWidth !== card.w ||
+        slot.lastHasNote !== hasNote
+      ) {
+        const usableW = card.w - MAT_PAD * 2 - (hasNote ? 18 : 6);
+        const maxChars = Math.max(8, Math.floor(usableW / 8.1));
         const suffix = card.kind === "pdf" ? ` p.${card.unitIndex + 1}` : "";
         slot.caption.text = truncateLabel(card.title, Math.max(4, maxChars - suffix.length)) + suffix;
         slot.lastTitle = card.title;
         slot.lastWidth = card.w;
         slot.lastHeight = card.h;
         slot.lastKind = card.kind;
+        slot.lastHasNote = hasNote;
       }
       slot.caption.visible = true;
-      slot.caption.position.set(8, mediaH + 5);
+      slot.caption.position.set(MAT_PAD + 2, dividerY + 5);
       slot.caption.tint = this.palette.ink;
 
       if (card.thumbKey && lod.size) {
@@ -643,7 +804,7 @@ export class SpatialCanvasEngine {
 
         const exactTex = this.textureCache.get(wantKey);
         if (exactTex) {
-          this.bindSlotTexture(slot, wantKey, exactTex, card.w, mediaH);
+          this.bindSlotTexture(slot, wantKey, exactTex, mediaX, mediaY, mediaW, mediaH);
         } else {
           // Request missing LOD texture prioritized by distance to viewport center.
           const dx = card.x + card.w * 0.5 - vCenterX;
@@ -653,20 +814,20 @@ export class SpatialCanvasEngine {
           const fbTex = fallbackKey ? this.textureCache.get(fallbackKey) : null;
           if (fbTex && fallbackKey) {
             keepKeys.add(fallbackKey);
-            this.bindSlotTexture(slot, fallbackKey, fbTex, card.w, mediaH);
+            this.bindSlotTexture(slot, fallbackKey, fbTex, mediaX, mediaY, mediaW, mediaH);
           } else {
             this.unbindSlotKey(slot);
           }
         }
       } else {
-        // Text note plate: subtle horizontal hairline rows representing text lines.
+        // Text note plate: subtle horizontal hairline rows inset inside passe-partout.
         this.unbindSlotKey(slot);
         const lineWidths = [0.78, 0.66, 0.72, 0.44];
         for (let l = 0; l < 4; l++) {
           const bar = slot.textLines[l];
           bar.visible = true;
-          bar.position.set(16, 28 + l * 22);
-          bar.width = Math.max(24, (card.w - 32) * lineWidths[l]);
+          bar.position.set(mediaX + 10, mediaY + 22 + l * 22);
+          bar.width = Math.max(20, (mediaW - 20) * lineWidths[l]);
           bar.height = 4;
           bar.tint = l === 0 ? this.palette.inkMuted : this.palette.border;
         }
@@ -692,6 +853,8 @@ export class SpatialCanvasEngine {
     slot: CardSlot,
     key: string,
     texture: Texture,
+    offsetX: number,
+    offsetY: number,
     boxW: number,
     boxH: number,
   ): void {
@@ -706,16 +869,17 @@ export class SpatialCanvasEngine {
       }
       set.add(slot);
     }
-        // Fit media into (boxW, boxH) with cover crop / contain so ultrawide never overflows.
-        const texW = texture.width || boxW;
-        const texH = texture.height || boxH;
-        const scale = Math.min(boxW / texW, boxH / texH);
-        const drawW = texW * scale;
-        const drawH = texH * scale;
-        slot.media.visible = true;
-        slot.media.position.set((boxW - drawW) * 0.5, (boxH - drawH) * 0.5);
-        slot.media.width = drawW;
-        slot.media.height = drawH;
+    // Fit media into passe-partout well with exact RGB untouched (tint = 0xffffff).
+    const texW = texture.width || boxW;
+    const texH = texture.height || boxH;
+    const scale = Math.min(boxW / texW, boxH / texH);
+    const drawW = texW * scale;
+    const drawH = texH * scale;
+    slot.media.visible = true;
+    slot.media.tint = 0xffffff;
+    slot.media.position.set(offsetX + (boxW - drawW) * 0.5, offsetY + (boxH - drawH) * 0.5);
+    slot.media.width = drawW;
+    slot.media.height = drawH;
   }
 
   private unbindSlotKey(slot: CardSlot): void {
@@ -790,6 +954,34 @@ export class SpatialCanvasEngine {
     this.emitTelemetry();
   };
 
+  private updateMarqueeVisual(): void {
+    const x = Math.min(this.marqueeRect.x0, this.marqueeRect.x1);
+    const y = Math.min(this.marqueeRect.y0, this.marqueeRect.y1);
+    const w = Math.max(0, Math.abs(this.marqueeRect.x1 - this.marqueeRect.x0));
+    const h = Math.max(0, Math.abs(this.marqueeRect.y1 - this.marqueeRect.y0));
+    this.marqueeFill.position.set(x, y);
+    this.marqueeFill.width = w;
+    this.marqueeFill.height = h;
+    this.marqueeFill.tint = this.palette.accent;
+    const [top, bottom, left, right] = this.marqueeEdges;
+    top.position.set(x, y);
+    top.width = w;
+    top.height = 1;
+    top.tint = this.palette.accent;
+    bottom.position.set(x, y + h);
+    bottom.width = w;
+    bottom.height = 1;
+    bottom.tint = this.palette.accent;
+    left.position.set(x, y);
+    left.width = 1;
+    left.height = h;
+    left.tint = this.palette.accent;
+    right.position.set(x + w, y);
+    right.width = 1;
+    right.height = h;
+    right.tint = this.palette.accent;
+  }
+
   private handlePointerDown = (ev: PointerEvent): void => {
     if (!this.boundEl || this.destroyed) return;
     const rect = this.boundEl.getBoundingClientRect();
@@ -814,7 +1006,7 @@ export class SpatialCanvasEngine {
     const hit = this.index.hitTest(worldPt.x, worldPt.y);
     if (hit) {
       const now = performance.now();
-      if (this.lastClickCardId === hit.id && now - this.lastClickTime < 320) {
+      if (!ev.shiftKey && this.lastClickCardId === hit.id && now - this.lastClickTime < 320) {
         this.lastClickCardId = null;
         this.callbacks.onCardOpen(hit);
         return;
@@ -822,11 +1014,41 @@ export class SpatialCanvasEngine {
       this.lastClickCardId = hit.id;
       this.lastClickTime = now;
 
+      if (ev.shiftKey) {
+        if (this.selectedCardIds.has(hit.id)) {
+          this.selectedCardIds.delete(hit.id);
+        } else {
+          this.selectedCardIds.add(hit.id);
+        }
+        this.selectedCardId =
+          this.selectedCardIds.size === 1
+            ? Array.from(this.selectedCardIds)[0]
+            : null;
+        this.dirty = true;
+        this.syncSelectionRect();
+        this.emitTelemetry();
+        return;
+      }
+
       this.draggingMode = "card";
       this.dragCard = hit;
       this.dragOriginX = hit.x;
       this.dragOriginY = hit.y;
-      this.selectCard(hit.id);
+      this.dragMultiOrigins.clear();
+      if (this.selectedCardIds.size > 1 && this.selectedCardIds.has(hit.id)) {
+        for (const id of this.selectedCardIds) {
+          const c = this.index.getCard(id);
+          if (c) this.dragMultiOrigins.set(id, { x: c.x, y: c.y });
+        }
+      } else {
+        this.selectCard(hit.id);
+      }
+      this.boundEl.setPointerCapture(ev.pointerId);
+    } else if (ev.shiftKey) {
+      this.draggingMode = "marquee";
+      this.marqueeRect = { x0: sx, y0: sy, x1: sx, y1: sy };
+      this.marqueeLayer.visible = true;
+      this.updateMarqueeVisual();
       this.boundEl.setPointerCapture(ev.pointerId);
     } else {
       this.draggingMode = "pan";
@@ -852,10 +1074,27 @@ export class SpatialCanvasEngine {
       this.cameraY = this.dragOriginY + dy;
       this.dirty = true;
       this.syncSelectionRect();
+      this.callbacks.onCameraChange?.(this.getCamera());
+    } else if (this.draggingMode === "marquee") {
+      this.marqueeRect.x1 = sx;
+      this.marqueeRect.y1 = sy;
+      this.updateMarqueeVisual();
     } else if (this.draggingMode === "card" && this.dragCard) {
-      this.dragCard.x = this.dragOriginX + dx / this.zoom;
-      this.dragCard.y = this.dragOriginY + dy / this.zoom;
-      this.index.updateCard(this.dragCard);
+      if (this.dragMultiOrigins.size > 1) {
+        const wdx = dx / this.zoom;
+        const wdy = dy / this.zoom;
+        for (const [id, orig] of this.dragMultiOrigins.entries()) {
+          const c = this.index.getCard(id);
+          if (!c) continue;
+          c.x = orig.x + wdx;
+          c.y = orig.y + wdy;
+          this.index.updateCard(c);
+        }
+      } else {
+        this.dragCard.x = this.dragOriginX + dx / this.zoom;
+        this.dragCard.y = this.dragOriginY + dy / this.zoom;
+        this.index.updateCard(this.dragCard);
+      }
       this.dirty = true;
       this.syncSelectionRect();
     }
@@ -866,11 +1105,47 @@ export class SpatialCanvasEngine {
     if (this.boundEl.hasPointerCapture(ev.pointerId)) {
       this.boundEl.releasePointerCapture(ev.pointerId);
     }
-    if (this.draggingMode === "pan" && !this.dragMoved) {
+    if (this.draggingMode === "marquee") {
+      this.marqueeLayer.visible = false;
+      const p0 = this.screenToWorld(
+        Math.min(this.marqueeRect.x0, this.marqueeRect.x1),
+        Math.min(this.marqueeRect.y0, this.marqueeRect.y1),
+      );
+      const p1 = this.screenToWorld(
+        Math.max(this.marqueeRect.x0, this.marqueeRect.x1),
+        Math.max(this.marqueeRect.y0, this.marqueeRect.y1),
+      );
+      const found = this.index.queryViewport(p0.x, p0.y, p1.x, p1.y);
+      this.selectedCardIds.clear();
+      for (const c of found) {
+        this.selectedCardIds.add(c.id);
+      }
+      this.selectedCardId =
+        this.selectedCardIds.size === 1
+          ? Array.from(this.selectedCardIds)[0]
+          : null;
+      this.dirty = true;
+      this.syncSelectionRect();
+      this.emitTelemetry();
+    } else if (this.draggingMode === "pan" && !this.dragMoved) {
       this.selectCard(null);
     } else if (this.draggingMode === "card" && this.dragCard && this.dragMoved) {
-      this.callbacks.onCardMoved({ ...this.dragCard });
+      if (this.dragMultiOrigins.size > 1) {
+        const moved: CanvasCard[] = [];
+        for (const id of this.dragMultiOrigins.keys()) {
+          const c = this.index.getCard(id);
+          if (c) moved.push({ ...c });
+        }
+        if (this.callbacks.onCardsMoved) {
+          this.callbacks.onCardsMoved(moved);
+        } else {
+          for (const c of moved) this.callbacks.onCardMoved(c);
+        }
+      } else {
+        this.callbacks.onCardMoved({ ...this.dragCard });
+      }
     }
+    this.dragMultiOrigins.clear();
     this.draggingMode = "none";
     this.dragCard = null;
   };

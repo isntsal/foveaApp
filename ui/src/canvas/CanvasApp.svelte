@@ -217,7 +217,11 @@
   let dismissedIndexingError = $state<string | null>(null);
   let pickingFiles = $state(false);
   let isDraggingOver = $state(false);
+  let showDiagnostics = $state(false);
   let progress = $state<IndexingProgress | null>(null);
+  let pendingCenterInsert = false;
+  let knownCardIds = new Set<number>();
+  let cameraSaveTimer: ReturnType<typeof setTimeout> | null = null;
   const activeBoard = $derived(boards.find((b) => b.id === activeBoardId) ?? null);
   const visibleIndexingError = $derived(
     progress?.last_error && progress.last_error !== dismissedIndexingError
@@ -237,6 +241,7 @@
     vramBytes: 0,
     vramPeakBytes: 0,
     vramBudgetBytes: 128 * 1024 * 1024,
+    dotGridVramBytes: 0,
     cachedTextures: 0,
     evictionCount: 0,
     inFlightLoads: 0,
@@ -246,6 +251,7 @@
     cameraX: 0,
     cameraY: 0,
     selectedCardId: null,
+    selectedCount: 0,
     destroyed: false,
     contextLost: false,
   });
@@ -340,6 +346,73 @@
     }, 180);
   }
 
+  function queueCardsMove(cards: CanvasCard[]) {
+    for (const card of cards) {
+      pendingMoves.set(card.id, {
+        id: card.id,
+        x: card.x,
+        y: card.y,
+        w: card.w,
+        h: card.h,
+      });
+    }
+    if (moveTimer) clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      flushPendingMoves();
+    }, 180);
+  }
+
+  function cameraStorageKey(boardId: number): string {
+    return `fovea-board-cam-${boardId}`;
+  }
+
+  function loadSavedCamera(
+    boardId: number,
+  ): { cameraX: number; cameraY: number; zoom: number } | null {
+    try {
+      const raw = localStorage.getItem(cameraStorageKey(boardId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { cameraX?: unknown; cameraY?: unknown; zoom?: unknown };
+      if (
+        typeof parsed.cameraX === "number" &&
+        typeof parsed.cameraY === "number" &&
+        typeof parsed.zoom === "number" &&
+        Number.isFinite(parsed.cameraX) &&
+        Number.isFinite(parsed.cameraY) &&
+        Number.isFinite(parsed.zoom)
+      ) {
+        return { cameraX: parsed.cameraX, cameraY: parsed.cameraY, zoom: parsed.zoom };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  }
+
+  function scheduleSaveCamera(cam: { cameraX: number; cameraY: number; zoom: number }) {
+    if (activeBoardId === null) return;
+    const bid = activeBoardId;
+    if (cameraSaveTimer) clearTimeout(cameraSaveTimer);
+    cameraSaveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(cameraStorageKey(bid), JSON.stringify(cam));
+      } catch {
+        // ignore storage errors
+      }
+    }, 250);
+  }
+
+  function alignSelectedCards() {
+    if (!engine) return;
+    const moved = engine.alignSelectedToGrid();
+    if (moved.length >= 2) {
+      if (isTauri && activeBoardId !== null) {
+        queueCardsMove(moved);
+      }
+      showToast(t.alignedCards(moved.length));
+    }
+  }
+
   async function loadBoard(boardId: number | null, fitView = true) {
     if (!isTauri) return;
     errorMessage = null;
@@ -354,14 +427,46 @@
       return;
     }
     if (!detailRes.data) return;
-    activeBoardId = detailRes.data.board.id;
+    const nextBoardId = detailRes.data.board.id;
+    activeBoardId = nextBoardId;
     const cards = detailRes.data.nodes.map(nodeToCard);
-    engine?.setCards(cards, fitView || (prevCount === 0 && cards.length > 0));
+
+    if (pendingCenterInsert && engine && cards.length > 0) {
+      const added = cards.filter((c) => !knownCardIds.has(c.id));
+      if (added.length > 0) {
+        const center = engine.getViewportCenterWorld();
+        const cols = Math.max(1, Math.ceil(Math.sqrt(added.length * 1.25)));
+        const rows = Math.ceil(added.length / cols);
+        const gap = 24;
+        const cellW = Math.max(...added.map((c) => c.w)) + gap;
+        const cellH = Math.max(...added.map((c) => c.h)) + gap;
+        const startX = center.x - (cols * cellW - gap) * 0.5;
+        const startY = center.y - (rows * cellH - gap) * 0.5;
+        const movedBatch: Array<{ id: number; x: number; y: number; w: number; h: number }> = [];
+        added.forEach((c, idx) => {
+          c.x = startX + (idx % cols) * cellW;
+          c.y = startY + Math.floor(idx / cols) * cellH;
+          movedBatch.push({ id: c.id, x: c.x, y: c.y, w: c.w, h: c.h });
+        });
+        pendingCenterInsert = false;
+        void commands.updateBoardNodesLayout(nextBoardId, movedBatch);
+      }
+    }
+    knownCardIds = new Set(cards.map((c) => c.id));
+
+    const savedCam = fitView && cards.length > 0 ? loadSavedCamera(nextBoardId) : null;
+    if (savedCam && engine) {
+      engine.setCards(cards, false);
+      engine.setCamera(savedCam.cameraX, savedCam.cameraY, savedCam.zoom);
+    } else {
+      engine?.setCards(cards, fitView || (prevCount === 0 && cards.length > 0));
+    }
   }
 
   async function importToBoard(paths: string[]) {
     if (!isTauri || paths.length === 0) return;
     errorMessage = null;
+    pendingCenterInsert = true;
     try {
       const res = await commands.importPaths(paths, activeBoardId);
       if (res.status === "ok") {
@@ -380,6 +485,7 @@
   async function handleBoardPaste() {
     if (!isTauri) return;
     errorMessage = null;
+    pendingCenterInsert = true;
     try {
       const clipRes = await commands.inspectClipboard();
       if (clipRes.status !== "ok") {
@@ -517,6 +623,7 @@
     if (pickingFiles) return;
     pickingFiles = true;
     errorMessage = null;
+    pendingCenterInsert = true;
     try {
       const res = await commands.pickFilesAndAdd(activeBoardId, lang);
       if (res.status === "ok" && res.data) {
@@ -634,7 +741,25 @@
       return;
     }
 
+    if (
+      ev.key.toLowerCase() === "d" &&
+      (ev.ctrlKey || ev.metaKey) &&
+      ev.shiftKey
+    ) {
+      ev.preventDefault();
+      showDiagnostics = !showDiagnostics;
+      return;
+    }
+
     if (creatingBoard || renamingBoard || isEditableElement(document.activeElement)) return;
+
+    if (ev.key.toLowerCase() === "g" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (telemetry.selectedCount >= 2) {
+        ev.preventDefault();
+        alignSelectedCards();
+      }
+      return;
+    }
 
     if (ev.key.toLowerCase() === "v" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
@@ -677,6 +802,22 @@
     }
 
     const route = parseRouteParams();
+    if (!isTauri) {
+      const sp = new URLSearchParams(window.location.search);
+      const qTheme = sp.get("theme");
+      if (qTheme === "paper" || qTheme === "charcoal" || qTheme === "auto") {
+        theme = qTheme;
+        if (qTheme === "paper") document.documentElement.removeAttribute("data-theme");
+        else document.documentElement.setAttribute("data-theme", qTheme);
+      }
+      const qLang = sp.get("lang");
+      if (qLang === "en" || qLang === "es") {
+        setLang(qLang);
+      }
+      if (sp.get("diag") === "1") {
+        showDiagnostics = true;
+      }
+    }
     let lastSelectedId: number | null = null;
     let unlistenBoard: (() => void) | null = null;
     let unlistenProgress: (() => void) | null = null;
@@ -708,6 +849,8 @@
             }
           },
           onCardMoved: queueCardMove,
+          onCardsMoved: queueCardsMove,
+          onCameraChange: scheduleSaveCamera,
           onCardOpen: (card) => {
             if (isTauri) {
               void commands.openUnit(card.unitId);
@@ -821,6 +964,7 @@
   onDestroy(() => {
     if (toastTimer) clearTimeout(toastTimer);
     if (moveTimer) clearTimeout(moveTimer);
+    if (cameraSaveTimer) clearTimeout(cameraSaveTimer);
     destroyEngineSync();
   });
 
@@ -952,6 +1096,17 @@
       <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
         {t.addAllIndexed}
       </button>
+
+      {#if telemetry.selectedCount >= 2}
+        <button
+          type="button"
+          class="selection-pill"
+          title={t.alignGridTitle}
+          onclick={alignSelectedCards}
+        >
+          {t.selectedCardsCount(telemetry.selectedCount)} · {t.alignGridBtn} (G)
+        </button>
+      {/if}
     </div>
 
     <div class="bar-right">
@@ -973,20 +1128,39 @@
 
     {#if telemetry.totalCards === 0 && !telemetry.destroyed}
       <div class="canvas-empty">
-        <h2>{t.boardEmptyTitle}</h2>
-        <p>{t.boardEmptyBody}</p>
-        <div class="canvas-empty-actions">
-          <button
-            type="button"
-            class="primary-action"
-            disabled={pickingFiles}
-            onclick={() => void addFilesToBoard()}
-          >
-            {pickingFiles ? t.addFilesOpening : t.addFiles}
-          </button>
-          <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
-            {t.addAllFromLibrary}
-          </button>
+        <div class="canvas-empty-hero">
+          <h2>{t.boardEmptyTitle}</h2>
+          <p>{t.boardEmptyBody}</p>
+          <div class="canvas-empty-actions">
+            <button
+              type="button"
+              class="primary-action"
+              disabled={pickingFiles}
+              onclick={() => void addFilesToBoard()}
+            >
+              {pickingFiles ? t.addFilesOpening : t.addFiles}
+            </button>
+            <button type="button" class="bar-btn" onclick={() => void populateCurrentBoard()}>
+              {t.addAllFromLibrary}
+            </button>
+          </div>
+        </div>
+        <div class="canvas-empty-strip" role="list">
+          <div class="canvas-empty-col" role="listitem">
+            <span class="empty-num">01</span>
+            <strong>{t.boardEmptyCol1Title}</strong>
+            <span>{t.boardEmptyCol1Body}</span>
+          </div>
+          <div class="canvas-empty-col" role="listitem">
+            <span class="empty-num">02</span>
+            <strong>{t.boardEmptyCol2Title}</strong>
+            <span>{t.boardEmptyCol2Body}</span>
+          </div>
+          <div class="canvas-empty-col" role="listitem">
+            <span class="empty-num">03</span>
+            <strong>{t.boardEmptyCol3Title}</strong>
+            <span>{t.boardEmptyCol3Body}</span>
+          </div>
         </div>
       </div>
     {/if}
@@ -1033,7 +1207,7 @@
   <footer class="status-footer">
     <div class="footer-left">
       <span>
-        {telemetry.totalCards} {telemetry.totalCards === 1 ? t.cardSingular : t.cardPlural} · {telemetry.visibleCards} {t.visibleWord} · LOD {telemetry.lodTier} ({telemetry.lodLabel}) · {vramMb.toFixed(1)} / {vramBudgetMb.toFixed(0)} MB VRAM
+        {telemetry.totalCards} {telemetry.totalCards === 1 ? t.cardSingular : t.cardPlural} · {telemetry.visibleCards} {t.visibleWord}{#if showDiagnostics} · LOD {telemetry.lodTier} ({telemetry.lodLabel}) · {vramMb.toFixed(1)} / {vramBudgetMb.toFixed(0)} MB VRAM · {Math.round(telemetry.fps)} FPS{/if}
       </span>
       {#if progress?.active}
         <span class="footer-indexing">
