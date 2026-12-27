@@ -1,11 +1,11 @@
 # Fovea — Hoja de Ruta y Bitácora de Pruebas
 
-> **Rama estable:** `main` (etiqueta actual `v1.0.2`, base `v1.0.0`) · **Alcance actual:** Windows 10 y Windows 11 (`x64`)
+> **Rama estable:** `main` (etiqueta actual `v1.1.0`, base `v1.0.0`) · **Alcance actual:** Windows 10 y Windows 11 (`x64`)
 
-## 1. Estado actual (`v1.0.2`)
+## 1. Estado actual (`v1.1.0`)
 
 - **Binario release local actualizado:** `%LOCALAPPDATA%\memex-dev\target\release\tauri-app.exe` + `memex-worker.exe` (usa datos locales de desarrollo en `%LOCALAPPDATA%\memex-dev\app_data`). *(La copia instalada en `%LOCALAPPDATA%\Fovea` sigue en `v1.0.0` hasta generar/reinstalar un nuevo paquete release).*
-- **CDN de modelos (R2):** `https://models.usefovea.app` **activo** (`BASELINE_P2_FP16`, `312.21 MiB`, `6` archivos verificados por `SHA-256` con soporte `HTTP 206` reanudable).
+- **CDN de modelos (R2):** `https://models.usefovea.app` **activo** (`BASELINE_P2_FP16` con `PP-OCRv5 Mobile`, `312.21 MiB`, `6` archivos verificados por `SHA-256` con soporte `HTTP 206` reanudable, **sin tocar** hasta aprobación explícita). En entorno local de desarrollo (`%LOCALAPPDATA%\memex-dev\models\`) se promueve **`PP-OCRv6 Small` (`29.67 MiB`)** con respaldo de `v5` en `models_v5_backup\`.
 - **Web pública:** `https://usefovea.app` en modo pausa **Private Beta** (sin enlaces de descarga). La landing completa permanece intacta en `landing/`.
 - **Respaldo histórico Fases 0–4:** `%LOCALAPPDATA%\memex-dev\archive_fases_0_4.zip` (incluye `explicacion_fases/`, `docs/screenshots/` y `scripts/bench/`).
 - **Referencia técnica:** [ARQUITECTURA_MAESTRA_MEMEX_LOCAL_FIRST.md](./ARQUITECTURA_MAESTRA_MEMEX_LOCAL_FIRST.md).
@@ -64,7 +64,7 @@ pnpm tauri build --config crates/tauri-app/tauri.conf.json --config "$env:LOCALA
 | 2026-12-26 | Worker / Búsqueda | Consola CMD emergente al escribir 1 letra; vectores sin compactar no se rehidrataban al reiniciar; falsos positivos por stopwords/ruido; búsqueda congelada 60 s cuando un PDF pesado indexaba de fondo. | Alta | Resuelto (`v1.0.1`): `CREATE_NO_WINDOW`, rehidratación en `MemexDb::open()`, prompt SigLIP 2 + filtro de contraste invariante + stopwords FTS5 + `query_worker` dedicado + streaming PDF página por página + watchdog con bandera `busy`. |
 | 2026-12-26 | UX / Idioma | Interfaz solo en inglés sin cambio voluntario y dificultad para entender el flujo inicial. | Media | Resuelto (`v1.0.1`): selector `EN \| ES` sincronizado entre ventanas, diálogos Windows localizados y reescritura de [guias/CASO_DE_USO_Y_PRUEBAS.md](./guias/CASO_DE_USO_Y_PRUEBAS.md). |
 | 2026-12-27 | Auditoría Fase 1 (Integridad, RAM, IPC, Windows, UI) | 21/22 hallazgos de [guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md](./guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md): fantasmas offline (`BUG-01`), páginas huérfanas en PDFs reducidos (`BUG-02`), vectores zombis tras `remove_root` (`BUG-03`), framing/desync worker (`BUG-05`), `msedge`/fallback (`BUG-06`), comas en `reveal_unit` (`BUG-07`), LRU/`thumb` huérfanos (`BUG-08`), desbordes de texto/PDF/imágenes (`OVERFLOW-01/02/07`), prioridad invertida VRAM (`OVERFLOW-03`), barras responsivas y `ActiveCardOverlay` (`OVERFLOW-04`), glifos `BitmapFont` (`OVERFLOW-05`), rutas no-ASCII en `usearch` (`OVERFLOW-06`) y código desconectado (`DEAD-01..07`). | Alta | Resuelto (`v1.0.2`). *`BUG-04` (OCR en PDFs escaneados) reservado para Fase 2.* |
-| 2026-12-27 | Motor OCR local (Fase 2) | `BUG-04` (PDFs escaneados sin OCR), recortes/pantallas anchas con pérdida en detector `960px`, orden de lectura en columnas y evaluación real `CER`/`WER` con `PP-OCRv6`. | Alta | Implementado en rama `feat/ocr-v6-pipeline` (candidato `v1.1.0`, pendiente de aprobación y merge). *`models/` y R2 siguen en `v5`.* |
+| 2026-12-27 | Motor OCR local (Fase 2) | `BUG-04` (PDFs escaneados sin OCR), recortes/pantallas anchas con pérdida en detector `960px`, orden de lectura en columnas y evaluación real `CER`/`WER` con `PP-OCRv6`. | Alta | Resuelto (`v1.1.0`). *`models/` local actualizado a `PP-OCRv6 Small`; R2 intacto en `v5`.* |
 
 ---
 
