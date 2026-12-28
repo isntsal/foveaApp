@@ -16,3 +16,11 @@ __pycache__/
 *.log
 .cargo/config.toml
 bundle_stage/
+
+# Internal engineering notes and diagnostics (kept locally, excluded from public repo)
+ARQUITECTURA_MAESTRA_MEMEX_LOCAL_FIRST.md
+ROADMAP_Y_PRUEBAS.md
+docs/DIAGNOSTICO_FASE5_SIGLIP.md
+docs/DIAGNOSTICO_FILTRO_CERO_RESULTADOS.md
+docs/PENDIENTES_PRE_RELEASE.md
+guias/

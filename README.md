@@ -2,7 +2,21 @@
 
 **Local-first multimodal visual memory, OCR search, and spatial board for Windows.**
 
+[Download v1.4.0 for Windows (Free)](https://github.com/isntsal/foveaApp/releases/latest) · [Website (`usefovea.app`)](https://usefovea.app) · [Local MCP Setup](docs/MCP_SETUP.md)
+
 Fovea indexes your screenshots, images, scanned PDFs, and Markdown notes **100% offline** — combining bilingual visual-semantic retrieval (**SigLIP 2 EN/ES**), high-resolution tiled OCR (**PP-OCRv6 Small**), full-text search (**SQLite WAL + FTS5 BM25**), and an infinite **WebGL2 Spatial Board** under a strict **Zero-Lock-In** architecture: your original files are never moved, duplicated, or modified on disk.
+
+---
+
+## Download & Install (Windows 10 / 11 x64)
+
+Download the latest free native installer from [**GitHub Releases (`v1.4.0`)**](https://github.com/isntsal/foveaApp/releases/latest):
+
+- **`Fovea_1.4.0_x64-setup.exe`** (`25.5 MiB`) — Standard NSIS installer *(recommended for most users)*.
+- **`Fovea_1.4.0_x64_en-US.msi`** (`35.1 MiB`) — Windows Installer package.
+- **`SHA256SUMS.txt`** — Verified checksums for both installers.
+
+On first launch, Fovea downloads the SHA-256 verified local AI models (`381.8 MiB`, resumable) from `models.usefovea.app` and runs **100% offline** thereafter with zero telemetry.
 
 ---
 
@@ -86,7 +100,7 @@ cargo build --release -p memex-worker -p memex-cli
 powershell -ExecutionPolicy Bypass -File scripts/package-windows-release.ps1 -BuildBundle -IncludeVcRuntime
 ```
 
-See [docs/PENDIENTES_PRE_RELEASE.md](docs/PENDIENTES_PRE_RELEASE.md) for the clean-machine pre-release QA checklist.
+See [docs/MCP_SETUP.md](docs/MCP_SETUP.md) for local MCP integration details.
 
 ---
 
