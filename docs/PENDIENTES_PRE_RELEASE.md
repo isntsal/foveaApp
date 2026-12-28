@@ -110,7 +110,7 @@ Ejecuta estos 6 pasos en **Windows Sandbox** (archivo `.wsb` con carpeta mapeada
 - [x] Alinear `version = "1.4.0"` en [`Cargo.toml`](../Cargo.toml), [`crates/tauri-app/tauri.conf.json`](../crates/tauri-app/tauri.conf.json) y [`package.json`](../package.json).
 - [x] Actualizar `default_expected_artifacts()` en [`crates/core-indexer/src/model_manager.rs`](../crates/core-indexer/src/model_manager.rs) con los 6 artefactos `v1.4.0` (`P5A_INT8_SELECTIVE` + `tokenizer_pruned.json` `64.5k` + `vision_model_fp16.onnx` + `PP-OCRv6 Small`) y sus hashes `SHA-256` verificados.
 - [x] Reconstruir los instaladores `v1.4.0` con `powershell -ExecutionPolicy Bypass -File scripts/package-windows-release.ps1 -BuildBundle -IncludeVcRuntime` (DLLs CRT incluidas junto a `tauri-app.exe` y en `resources\`).
-- [ ] Publicar en `models.usefovea.app` (Cloudflare R2) los 6 artefactos de `%LOCALAPPDATA%\memex-dev\models_candidate\staging_full\` y el manifiesto `models.json` (`release_id: "fovea-v1.4.0"`) verificando descarga HTTP + `SHA-256`.
+- [x] Publicar en `models.usefovea.app` (Cloudflare R2, bucket `fovea-models`) los 6 artefactos de `%LOCALAPPDATA%\memex-dev\models_candidate\staging_full\` y el manifiesto `models.json` (`release_id: "fovea-v1.4.0"`), verificados por HTTPS + `SHA-256`.
 - [ ] Ejecutar el protocolo manual de la Sección 3 en Windows Sandbox limpio, VM sin GPU y PC con NVIDIA/AMD y registrar resultados (capturas, versión de driver y RAM en bandeja).
 - [ ] Evaluar firma de código Authenticode para evitar advertencias de SmartScreen.
 
