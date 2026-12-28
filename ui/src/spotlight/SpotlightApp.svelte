@@ -2,6 +2,8 @@
   import { onMount, tick } from "svelte";
   import { commands, events } from "../bindings";
   import BrandMark from "../components/BrandMark.svelte";
+  import MergeDialog from "../components/MergeDialog.svelte";
+  import CollectionsSidebar from "./CollectionsSidebar.svelte";
   import {
     formatShortcutLabel,
     loadSavedLang,
@@ -22,10 +24,19 @@
     splitHighlightSegments,
     type MatchSignalKind,
   } from "./highlight";
+  import {
+    lacquerVar,
+    rangeMultiSelect,
+    toggleMultiSelect,
+    uniqueAssetIdsFromSelection,
+  } from "./selection";
   import type {
     AssetKind,
+    CollectionColor,
+    CollectionSummary,
     ImportPathsResult,
     IndexingProgress_Serialize as IndexingProgress,
+    SavedSearch_Serialize as SavedSearch,
     SearchFilter_Deserialize as SearchFilter,
     SearchHit_Serialize as SearchHit,
     UnitDetail_Serialize as UnitDetail,
@@ -50,9 +61,32 @@
 
   const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
 
+  function loadSavedSidebarOpen(): boolean {
+    if (typeof window !== "undefined" && window.innerWidth < 860) return false;
+    try {
+      const saved = localStorage.getItem("fovea-sidebar-open");
+      if (saved === "1") return true;
+      if (saved === "0") return false;
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  }
+
   let query = $state("");
   let filterKind = $state<FilterChoice>("all");
   let filterRootId = $state<number | null>(null);
+  let filterCollectionId = $state<number | null>(null);
+  let sidebarOpen = $state(loadSavedSidebarOpen());
+  let collections = $state<CollectionSummary[]>([]);
+  let savedSearches = $state<SavedSearch[]>([]);
+  let multiSelectedUnitIds = $state<Set<number>>(new Set());
+  let anchorIndex = $state(0);
+  let dropTargetCollectionId = $state<number | null>(null);
+  let mergeModal = $state<{ sourceId: number; targetId: number | null } | null>(null);
+  let mergeBusy = $state(false);
+  let showDetailFolderMenu = $state(false);
+  let saveSearchTrigger = $state(0);
   let hits = $state<SearchHit[]>([]);
   let selectedIndex = $state(0);
   let detail = $state<UnitDetail | null>(null);
@@ -98,6 +132,30 @@
   const activeRoot = $derived(
     filterRootId === null ? null : watchedRoots.find((r) => r.id === filterRootId) ?? null,
   );
+  const activeCollection = $derived(
+    filterCollectionId === null
+      ? null
+      : collections.find((c) => c.id === filterCollectionId) ?? null,
+  );
+  const canSaveCurrentSearch = $derived(
+    Boolean(
+      query.trim() ||
+        filterKind !== "all" ||
+        filterRootId !== null ||
+        filterCollectionId !== null,
+    ),
+  );
+  const selectedAssetIds = $derived(
+    uniqueAssetIdsFromSelection(hits, multiSelectedUnitIds),
+  );
+  const mergeOptions = $derived(
+    collections.map((c) => ({
+      id: c.id,
+      name: c.name,
+      count: c.asset_count,
+      color: lacquerVar(c.color_tag),
+    })),
+  );
   const visibleIndexingError = $derived(
     progress?.last_error && progress.last_error !== dismissedIndexingError
       ? progress.last_error
@@ -128,11 +186,56 @@
     return {
       root_id: filterRootId,
       kind: filterKind === "all" ? null : filterKind,
+      collection_id: filterCollectionId,
     };
+  }
+
+  function setSidebarOpen(next: boolean, persist = true) {
+    sidebarOpen = next;
+    if (persist) {
+      try {
+        localStorage.setItem("fovea-sidebar-open", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  function clearMultiSelection() {
+    if (multiSelectedUnitIds.size > 0) {
+      multiSelectedUnitIds = new Set();
+    }
+  }
+
+  function selectAllScope() {
+    filterCollectionId = null;
+    filterRootId = null;
+    clearMultiSelection();
+    if (typeof window !== "undefined" && window.innerWidth <= 820) {
+      sidebarOpen = false;
+    }
+    void runSearch(query);
+    inputEl?.focus();
+  }
+
+  function selectCollectionScope(collectionId: number) {
+    filterCollectionId = filterCollectionId === collectionId ? null : collectionId;
+    filterRootId = null;
+    clearMultiSelection();
+    if (typeof window !== "undefined" && window.innerWidth <= 820) {
+      sidebarOpen = false;
+    }
+    void runSearch(query);
+    inputEl?.focus();
   }
 
   function toggleRootFilter(rootId: number) {
     filterRootId = filterRootId === rootId ? null : rootId;
+    filterCollectionId = null;
+    clearMultiSelection();
+    if (typeof window !== "undefined" && window.innerWidth <= 820) {
+      sidebarOpen = false;
+    }
     void runSearch(query);
     inputEl?.focus();
   }
@@ -172,8 +275,9 @@
     applyThemeChoice(next, persist);
   }
 
-  function setViewMode(next: ViewMode) {
+  function setViewMode(next: ViewMode, persist = true) {
     viewMode = next;
+    if (!persist) return;
     try {
       localStorage.setItem("fovea-spotlight-view", next);
     } catch {
@@ -429,6 +533,14 @@
     ];
 
     const details: Record<number, UnitDetail> = {};
+    const demoCollectionMap: Record<number, number[]> = {
+      1: [1, 2],
+      2: [1],
+      3: [1, 3],
+      4: [2],
+      5: [2],
+      6: [3],
+    };
     for (const h of hitsData) {
       details[h.unit_id] = {
         unit_id: h.unit_id,
@@ -443,12 +555,32 @@
         thumb_key: h.thumb_key,
         dominant_rgb: h.dominant_rgb,
         extracted_text: h.snippet,
+        collection_ids: demoCollectionMap[h.asset_id] ?? [],
       };
     }
     return { hits: hitsData, details };
   }
 
   let demoData: { hits: SearchHit[]; details: Record<number, UnitDetail> } | null = null;
+
+  function initPreviewFixtures() {
+    if (!demoData) demoData = makePreviewDemo();
+    const now = Date.now();
+    collections = [
+      { id: 1, name: "Arquitectura Core", color_tag: "emerald", asset_count: 3, created_ms: now, updated_ms: now },
+      { id: 2, name: "Referencias SQL", color_tag: "cobalt", asset_count: 3, created_ms: now, updated_ms: now },
+      { id: 3, name: "Benchmarks RAM", color_tag: "ochre", asset_count: 2, created_ms: now, updated_ms: now },
+      { id: 4, name: "Por revisar", color_tag: "carmine", asset_count: 0, created_ms: now, updated_ms: now },
+    ];
+    savedSearches = [
+      { id: 1, name: "DirectML + Rust", query: "DirectML", kind: "image", root_id: null, collection_id: 1, created_ms: now, updated_ms: now },
+      { id: 2, name: "PDFs arquitectura", query: "pipeline", kind: "pdf", root_id: null, collection_id: null, created_ms: now, updated_ms: now },
+    ];
+    watchedRoots = [
+      { id: 1, path: "C:\\Users\\demo\\Pictures\\Capturas", enabled: true, asset_count: 5 },
+      { id: 2, path: "C:\\Users\\demo\\Documents\\Specs", enabled: false, asset_count: 1 },
+    ];
+  }
 
   function resolveImageSrc(size: 256 | 640, key: string): string {
     if (key.startsWith("data:")) return key;
@@ -469,6 +601,365 @@
       }
     } catch {
       // ignore transient status errors
+    }
+  }
+
+  async function refreshCollections() {
+    if (!isTauri) return;
+    try {
+      const [colRes, ssRes] = await Promise.all([
+        commands.listCollections(),
+        commands.listSavedSearches(),
+      ]);
+      if (colRes.status === "ok") {
+        collections = colRes.data;
+        if (
+          filterCollectionId !== null &&
+          !collections.some((c) => c.id === filterCollectionId)
+        ) {
+          filterCollectionId = null;
+        }
+      }
+      if (ssRes.status === "ok") {
+        savedSearches = ssRes.data;
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }
+
+  async function createCollectionAction(name: string, color: CollectionColor) {
+    if (!isTauri) {
+      const now = Date.now();
+      const id = collections.reduce((m, c) => Math.max(m, c.id), 0) + 1;
+      collections = [
+        { id, name, color_tag: color, asset_count: 0, created_ms: now, updated_ms: now },
+        ...collections,
+      ];
+      showToast(t.folderCreated(name));
+      return;
+    }
+    const res = await commands.createCollection(name, color);
+    if (res.status === "ok") {
+      await refreshCollections();
+      showToast(t.folderCreated(res.data.name));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function renameCollectionAction(collectionId: number, name: string) {
+    if (!isTauri) {
+      collections = collections.map((c) => (c.id === collectionId ? { ...c, name } : c));
+      showToast(t.folderRenamed(name));
+      return;
+    }
+    const res = await commands.renameCollection(collectionId, name);
+    if (res.status === "ok") {
+      await refreshCollections();
+      showToast(t.folderRenamed(res.data.name));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function setCollectionColorAction(collectionId: number, color: CollectionColor) {
+    if (!isTauri) {
+      collections = collections.map((c) =>
+        c.id === collectionId ? { ...c, color_tag: color } : c,
+      );
+      return;
+    }
+    const res = await commands.setCollectionColor(collectionId, color);
+    if (res.status === "ok") {
+      await refreshCollections();
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function deleteCollectionAction(collectionId: number) {
+    const targetName = collections.find((c) => c.id === collectionId)?.name ?? "";
+    if (!isTauri) {
+      collections = collections.filter((c) => c.id !== collectionId);
+      if (filterCollectionId === collectionId) filterCollectionId = null;
+      showToast(t.folderDeleted(targetName));
+      return;
+    }
+    const res = await commands.deleteCollection(collectionId);
+    if (res.status === "ok") {
+      if (filterCollectionId === collectionId) {
+        filterCollectionId = null;
+        void runSearch(query);
+      }
+      await refreshCollections();
+      if (detail) await loadDetail(detail.unit_id);
+      showToast(t.folderDeleted(targetName));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function assignAssetsAction(collectionId: number, assetIds: number[]) {
+    if (assetIds.length === 0) return;
+    const colName = collections.find((c) => c.id === collectionId)?.name ?? "";
+    if (!isTauri) {
+      if (demoData) {
+        for (const d of Object.values(demoData.details)) {
+          if (assetIds.includes(d.asset_id) && !d.collection_ids.includes(collectionId)) {
+            d.collection_ids = [...d.collection_ids, collectionId];
+          }
+        }
+        if (detail) {
+          detail = demoData.details[detail.unit_id] ?? detail;
+        }
+      }
+      clearMultiSelection();
+      showToast(t.assignedToFolder(assetIds.length, colName));
+      return;
+    }
+    const res = await commands.assignAssetsToCollection(collectionId, assetIds);
+    if (res.status === "ok") {
+      clearMultiSelection();
+      await refreshCollections();
+      if (detail) await loadDetail(detail.unit_id);
+      if (filterCollectionId === collectionId) void runSearch(query);
+      showToast(t.assignedToFolder(assetIds.length, colName));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function removeAssetsFromActiveCollection(assetIds: number[]) {
+    if (filterCollectionId === null || assetIds.length === 0) return;
+    const cid = filterCollectionId;
+    const colName = collections.find((c) => c.id === cid)?.name ?? "";
+    if (!isTauri) {
+      if (demoData) {
+        for (const d of Object.values(demoData.details)) {
+          if (assetIds.includes(d.asset_id)) {
+            d.collection_ids = d.collection_ids.filter((id) => id !== cid);
+          }
+        }
+      }
+      clearMultiSelection();
+      void runSearch(query);
+      showToast(t.removedFromFolder(assetIds.length, colName));
+      return;
+    }
+    const res = await commands.removeAssetsFromCollection(cid, assetIds);
+    if (res.status === "ok") {
+      clearMultiSelection();
+      await refreshCollections();
+      if (detail) await loadDetail(detail.unit_id);
+      void runSearch(query);
+      showToast(t.removedFromFolder(assetIds.length, colName));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function toggleDetailCollection(collectionId: number) {
+    if (!detail) return;
+    const has = detail.collection_ids.includes(collectionId);
+    const colName = collections.find((c) => c.id === collectionId)?.name ?? "";
+    if (!isTauri) {
+      const nextIds = has
+        ? detail.collection_ids.filter((id) => id !== collectionId)
+        : [...detail.collection_ids, collectionId];
+      if (demoData && demoData.details[detail.unit_id]) {
+        demoData.details[detail.unit_id].collection_ids = nextIds;
+      }
+      detail = { ...detail, collection_ids: nextIds };
+      showToast(
+        has ? t.removedFromFolder(1, colName) : t.assignedToFolder(1, colName),
+      );
+      return;
+    }
+    const res = has
+      ? await commands.removeAssetsFromCollection(collectionId, [detail.asset_id])
+      : await commands.assignAssetsToCollection(collectionId, [detail.asset_id]);
+    if (res.status === "ok") {
+      await refreshCollections();
+      await loadDetail(detail.unit_id);
+      if (filterCollectionId === collectionId) void runSearch(query);
+      showToast(
+        has ? t.removedFromFolder(1, colName) : t.assignedToFolder(1, colName),
+      );
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function transferPathsIntoCollection(collectionId: number, paths: string[]) {
+    if (!isTauri || paths.length === 0) return;
+    const colName = collections.find((c) => c.id === collectionId)?.name ?? "";
+    const res = await commands.transferPathsToCollection(collectionId, paths);
+    if (res.status === "ok") {
+      await refreshAppStatus();
+      await refreshCollections();
+      if (filterCollectionId === collectionId || filterCollectionId === null) {
+        void runSearch(query);
+      }
+      showToast(t.transferDone(res.data.assigned_count, res.data.files_queued, colName));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function pickFilesIntoCollection(collectionId: number) {
+    if (!isTauri) {
+      showToast("Preview mode: file picker disabled");
+      return;
+    }
+    const colName = collections.find((c) => c.id === collectionId)?.name ?? "";
+    const res = await commands.pickFilesForCollection(collectionId, lang);
+    if (res.status === "ok" && res.data) {
+      await refreshAppStatus();
+      await refreshCollections();
+      if (filterCollectionId === collectionId) void runSearch(query);
+      showToast(t.transferDone(res.data.assigned_count, res.data.files_queued, colName));
+    } else if (res.status === "error") {
+      errorMessage = res.error;
+    }
+  }
+
+  async function exportCollectionAction(collectionId: number) {
+    if (!isTauri) {
+      showToast("Preview mode: export disabled");
+      return;
+    }
+    const res = await commands.exportCollectionToFolder(collectionId, lang);
+    if (res.status === "ok" && res.data) {
+      showToast(
+        t.exportDone(
+          res.data.copied_count,
+          res.data.renamed_collisions,
+          res.data.skipped_missing,
+        ),
+      );
+    } else if (res.status === "error") {
+      errorMessage = res.error;
+    }
+  }
+
+  async function openCollectionInBoardAction(collectionId: number) {
+    if (!isTauri) {
+      window.location.href = "/?view=canvas";
+      return;
+    }
+    const res = await commands.openCollectionInBoard(collectionId);
+    if (res.status === "error") {
+      errorMessage = res.error;
+    }
+  }
+
+  async function confirmMergeCollections(
+    sourceId: number,
+    targetId: number,
+    keepSource: boolean,
+  ) {
+    if (!isTauri) {
+      mergeModal = null;
+      showToast(t.mergedFoldersToast(2, 1, 4));
+      return;
+    }
+    mergeBusy = true;
+    try {
+      const res = await commands.mergeCollections(sourceId, targetId, keepSource);
+      if (res.status === "ok") {
+        mergeModal = null;
+        if (!keepSource && filterCollectionId === sourceId) {
+          filterCollectionId = targetId;
+        }
+        await refreshCollections();
+        if (detail) await loadDetail(detail.unit_id);
+        void runSearch(query);
+        showToast(
+          t.mergedFoldersToast(
+            res.data.merged_count,
+            res.data.duplicate_count,
+            res.data.total_after,
+          ),
+        );
+      } else {
+        errorMessage = res.error;
+      }
+    } finally {
+      mergeBusy = false;
+    }
+  }
+
+  async function pinBatchToBoard() {
+    const unitIds = Array.from(multiSelectedUnitIds);
+    if (unitIds.length === 0) return;
+    if (!isTauri) {
+      showToast(t.pinnedBatch(unitIds.length));
+      return;
+    }
+    const res = await commands.pinUnitsToBoard(unitIds, null);
+    if (res.status === "ok") {
+      clearMultiSelection();
+      showToast(t.pinnedBatch(res.data));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function createSavedSearchAction(name: string) {
+    if (!isTauri) {
+      const now = Date.now();
+      savedSearches = [
+        {
+          id: savedSearches.reduce((m, s) => Math.max(m, s.id), 0) + 1,
+          name,
+          query: query.trim(),
+          kind: filterKind === "all" ? null : filterKind,
+          root_id: filterRootId,
+          collection_id: filterCollectionId,
+          created_ms: now,
+          updated_ms: now,
+        },
+        ...savedSearches,
+      ];
+      showToast(t.savedSearchCreated(name));
+      return;
+    }
+    const res = await commands.createSavedSearch(name, query.trim(), currentFilter());
+    if (res.status === "ok") {
+      await refreshCollections();
+      showToast(t.savedSearchCreated(res.data.name));
+    } else {
+      errorMessage = res.error;
+    }
+  }
+
+  async function applySavedSearchAction(saved: SavedSearch) {
+    query = saved.query;
+    filterKind = saved.kind ?? "all";
+    filterRootId = saved.root_id;
+    filterCollectionId = saved.collection_id;
+    clearMultiSelection();
+    if (typeof window !== "undefined" && window.innerWidth <= 820) {
+      sidebarOpen = false;
+    }
+    await runSearch(saved.query);
+    inputEl?.focus();
+  }
+
+  async function deleteSavedSearchAction(id: number) {
+    const name = savedSearches.find((s) => s.id === id)?.name ?? "";
+    if (!isTauri) {
+      savedSearches = savedSearches.filter((s) => s.id !== id);
+      showToast(t.savedSearchRemoved(name));
+      return;
+    }
+    const res = await commands.deleteSavedSearch(id);
+    if (res.status === "ok") {
+      await refreshCollections();
+      showToast(t.savedSearchRemoved(name));
+    } else {
+      errorMessage = res.error;
     }
   }
 
@@ -494,6 +985,10 @@
       const f = currentFilter();
       const filtered = demoData.hits.filter((h) => {
         if (f.kind && h.kind !== f.kind) return false;
+        if (f.collection_id !== null && f.collection_id !== undefined) {
+          const det = demoData?.details[h.unit_id];
+          if (!det || !det.collection_ids.includes(f.collection_id)) return false;
+        }
         if (!q) return true;
         return (
           h.rel_path.toLowerCase().includes(q) ||
@@ -547,6 +1042,8 @@
     query = "";
     filterKind = "all";
     filterRootId = null;
+    filterCollectionId = null;
+    clearMultiSelection();
     clearVisualStripOnly();
     void runSearch("");
     inputEl?.focus();
@@ -572,10 +1069,46 @@
     const clamped = Math.max(0, Math.min(hits.length - 1, next));
     if (clamped === selectedIndex && detail?.unit_id === hits[clamped].unit_id) return;
     selectedIndex = clamped;
+    anchorIndex = clamped;
     await loadDetail(hits[clamped].unit_id);
     await tick();
     const active = gridEl?.querySelector(`[data-plate-idx="${clamped}"]`);
     active?.scrollIntoView({ block: "nearest" });
+  }
+
+  async function handlePlateClick(ev: MouseEvent, idx: number, hit: SearchHit) {
+    if (ev.shiftKey) {
+      const ordered = hits.map((h) => h.unit_id);
+      multiSelectedUnitIds = rangeMultiSelect(ordered, anchorIndex, idx);
+      selectedIndex = idx;
+      await loadDetail(hit.unit_id);
+      return;
+    }
+    if (ev.ctrlKey || ev.metaKey) {
+      const currentActiveUid = hits[selectedIndex]?.unit_id ?? null;
+      multiSelectedUnitIds = toggleMultiSelect(
+        multiSelectedUnitIds,
+        hit.unit_id,
+        currentActiveUid,
+      );
+      selectedIndex = idx;
+      anchorIndex = idx;
+      await loadDetail(hit.unit_id);
+      return;
+    }
+    clearMultiSelection();
+    await selectIndex(idx);
+  }
+
+  function handlePlateDragStart(ev: DragEvent, hit: SearchHit) {
+    const ids =
+      multiSelectedUnitIds.has(hit.unit_id) && multiSelectedUnitIds.size > 0
+        ? uniqueAssetIdsFromSelection(hits, multiSelectedUnitIds)
+        : [hit.asset_id];
+    ev.dataTransfer?.setData("application/x-fovea-assets", JSON.stringify(ids));
+    if (ev.dataTransfer) {
+      ev.dataTransfer.effectAllowed = "copy";
+    }
   }
 
   async function openSelected() {
@@ -753,7 +1286,11 @@
         await importLocalPaths([pastedSourcePath]);
         return;
       }
-      const res = await commands.saveClipboardImageAndIndex(pastedBase64, null);
+      const res = await commands.saveClipboardImageAndIndex(
+        pastedBase64,
+        null,
+        filterCollectionId,
+      );
       if (res.status === "ok") {
         clearVisualStripOnly();
         showToast(t.savedClipIndexing);
@@ -808,14 +1345,22 @@
     }
 
     if (inspection.file_paths.length >= 2) {
-      await importLocalPaths(inspection.file_paths);
+      if (filterCollectionId !== null) {
+        await transferPathsIntoCollection(filterCollectionId, inspection.file_paths);
+      } else {
+        await importLocalPaths(inspection.file_paths);
+      }
       return;
     }
 
     if (inspection.file_paths.length === 1) {
       const singlePath = inspection.file_paths[0];
-      if (totalUnits === 0 || !isImagePath(singlePath)) {
-        await importLocalPaths([singlePath]);
+      if (filterCollectionId !== null || totalUnits === 0 || !isImagePath(singlePath)) {
+        if (filterCollectionId !== null) {
+          await transferPathsIntoCollection(filterCollectionId, [singlePath]);
+        } else {
+          await importLocalPaths([singlePath]);
+        }
         return;
       }
       clearVisualStripOnly();
@@ -840,7 +1385,7 @@
     if (domImageFile || inspection.has_bitmap) {
       const b64 = domImageFile ? await fileToBase64(domImageFile) : null;
       if (totalUnits === 0) {
-        const res = await commands.saveClipboardImageAndIndex(b64, null);
+        const res = await commands.saveClipboardImageAndIndex(b64, null, filterCollectionId);
         if (res.status === "ok") {
           clearVisualStripOnly();
           showToast(t.savedClipboardIndexing);
@@ -922,6 +1467,12 @@
       return;
     }
 
+    if (event.key.toLowerCase() === "e" && (event.ctrlKey || event.metaKey) && event.shiftKey) {
+      event.preventDefault();
+      setSidebarOpen(!sidebarOpen);
+      return;
+    }
+
     if ((event.ctrlKey || event.metaKey) && event.key >= "1" && event.key <= "9") {
       const idx = Number.parseInt(event.key, 10) - 1;
       if (idx < hits.length) {
@@ -939,8 +1490,14 @@
 
     if (event.key === "Escape") {
       event.preventDefault();
-      if (quickLookOpen) {
+      if (mergeModal) {
+        mergeModal = null;
+      } else if (showDetailFolderMenu) {
+        showDetailFolderMenu = false;
+      } else if (quickLookOpen) {
         quickLookOpen = false;
+      } else if (multiSelectedUnitIds.size > 0) {
+        clearMultiSelection();
       } else if (showShortcutEditor) {
         showShortcutEditor = false;
         shortcutError = null;
@@ -1047,6 +1604,7 @@
     let initialQuery = "";
     let openQuickLookAfterLoad = false;
     if (!isTauri) {
+      initPreviewFixtures();
       const params = new URLSearchParams(window.location.search);
       const qTheme = parsePreviewThemeParam(window.location.search);
       if (qTheme) setTheme(qTheme, false);
@@ -1056,7 +1614,15 @@
       }
       const qView = params.get("viewMode");
       if (qView === "grid" || qView === "list") {
-        setViewMode(qView);
+        setViewMode(qView, false);
+      }
+      const qSidebar = params.get("sidebar");
+      if (qSidebar === "1") sidebarOpen = true;
+      else if (qSidebar === "0") sidebarOpen = false;
+      const qCol = params.get("collection");
+      if (qCol) {
+        const cid = Number.parseInt(qCol, 10);
+        if (Number.isFinite(cid)) filterCollectionId = cid;
       }
       if (params.get("empty") === "1") {
         previewEmptyDemo = true;
@@ -1072,10 +1638,16 @@
       if (params.get("shortcuts") === "1") {
         showShortcutsPopover = true;
       }
+      if (params.get("mergeDialog") === "1") {
+        mergeModal = { sourceId: 2, targetId: 1 };
+      }
     }
 
     inputEl?.focus();
     void runSearch(initialQuery).then(() => {
+      if (!isTauri && new URLSearchParams(window.location.search).get("multiselect") === "1") {
+        multiSelectedUnitIds = new Set(hits.slice(0, 3).map((h) => h.unit_id));
+      }
       if (openQuickLookAfterLoad && detail) {
         quickLookOpen = true;
       }
@@ -1092,10 +1664,21 @@
     window.addEventListener("focus", onFocus);
 
     let unlistenProgress: (() => void) | null = null;
+    let unlistenCollections: (() => void) | null = null;
     let unlistenDrag: (() => void) | null = null;
 
     if (isTauri) {
       void refreshAppStatus();
+      void refreshCollections();
+
+      void events.collectionsUpdatedEvent
+        .listen(() => {
+          void refreshCollections();
+          if (detail) void loadDetail(detail.unit_id);
+        })
+        .then((fn) => {
+          unlistenCollections = fn;
+        });
 
       void events.indexingProgressEvent
         .listen((ev) => {
@@ -1107,6 +1690,7 @@
           ) {
             lastProgressRefreshMs = now;
             void refreshAppStatus();
+            void refreshCollections();
             if (!pastedPreviewUrl && !pastedSourcePath && !pastedBase64) {
               void runSearch(query);
             }
@@ -1121,11 +1705,25 @@
           getCurrentWebview().onDragDropEvent((ev) => {
             if (ev.payload.type === "enter" || ev.payload.type === "over") {
               isDraggingOver = true;
+              const pos = ev.payload.position;
+              const dpr = window.devicePixelRatio || 1;
+              const el = document.elementFromPoint(pos.x / dpr, pos.y / dpr);
+              const folderEl = el?.closest("[data-collection-id]") as HTMLElement | null;
+              const rawId = folderEl?.dataset.collectionId;
+              const parsed = rawId ? Number.parseInt(rawId, 10) : NaN;
+              dropTargetCollectionId = Number.isFinite(parsed) ? parsed : null;
             } else if (ev.payload.type === "leave") {
               isDraggingOver = false;
+              dropTargetCollectionId = null;
             } else if (ev.payload.type === "drop") {
+              const targetColId = dropTargetCollectionId ?? filterCollectionId;
               isDraggingOver = false;
-              void importLocalPaths(ev.payload.paths);
+              dropTargetCollectionId = null;
+              if (targetColId !== null) {
+                void transferPathsIntoCollection(targetColId, ev.payload.paths);
+              } else {
+                void importLocalPaths(ev.payload.paths);
+              }
             }
           }),
         )
@@ -1146,11 +1744,17 @@
       }
     };
     const onDocClick = (ev: MouseEvent) => {
-      if (!showShortcutsPopover) return;
       const target = ev.target as HTMLElement | null;
-      if (!target?.closest(".shortcuts-popover") && !target?.closest(".shortcuts-toggle-btn")) {
+      if (
+        showShortcutsPopover &&
+        !target?.closest(".shortcuts-popover") &&
+        !target?.closest(".shortcuts-toggle-btn")
+      ) {
         showShortcutsPopover = false;
         showShortcutEditor = false;
+      }
+      if (showDetailFolderMenu && !target?.closest(".detail-folder-wrap")) {
+        showDetailFolderMenu = false;
       }
     };
     window.addEventListener("storage", onStorage);
@@ -1165,6 +1769,7 @@
       if (toastTimer) clearTimeout(toastTimer);
       clearVisualStripOnly();
       if (unlistenProgress) unlistenProgress();
+      if (unlistenCollections) unlistenCollections();
       if (unlistenDrag) unlistenDrag();
     };
   });
@@ -1213,6 +1818,20 @@
             ×
           </button>
         {/if}
+        {#if canSaveCurrentSearch}
+          <button
+            type="button"
+            class="search-pin-btn"
+            title={t.saveSearchTitle}
+            aria-label={t.saveSearchBtn}
+            onclick={() => {
+              if (!sidebarOpen) setSidebarOpen(true);
+              saveSearchTrigger += 1;
+            }}
+          >
+            +
+          </button>
+        {/if}
       </div>
 
       <div class="header-actions">
@@ -1229,6 +1848,17 @@
 
     <div class="toolbar-row">
       <div class="toolbar-left">
+        <button
+          type="button"
+          class={["ghost-link", "sidebar-toggle-btn", sidebarOpen && "active-link"]}
+          aria-expanded={sidebarOpen}
+          aria-label={t.foldersSidebarBtn}
+          title={t.foldersSidebarTitle}
+          onclick={() => setSidebarOpen(!sidebarOpen)}
+        >
+          <span class="sb-toggle-label">{t.foldersSidebarBtn}</span>
+        </button>
+
         <div class="segmented" role="group" aria-label={t.filterLabel}>
           <button
             type="button"
@@ -1390,8 +2020,130 @@
     </div>
   {/if}
 
-  <main class="workspace">
+  <main class={["workspace", sidebarOpen && "sidebar-open"]}>
+    {#if sidebarOpen}
+      <CollectionsSidebar
+        {lang}
+        {totalUnits}
+        {collections}
+        {savedSearches}
+        {watchedRoots}
+        activeCollectionId={filterCollectionId}
+        activeRootId={filterRootId}
+        {dropTargetCollectionId}
+        {canSaveCurrentSearch}
+        {saveSearchTrigger}
+        onSelectAll={selectAllScope}
+        onSelectCollection={selectCollectionScope}
+        onSelectRoot={toggleRootFilter}
+        onRemoveRoot={(id, path) => void removeFolder(id, path)}
+        onWatchFolder={() => void addFolder()}
+        onCreateCollection={(name, color) => void createCollectionAction(name, color)}
+        onRenameCollection={(id, name) => void renameCollectionAction(id, name)}
+        onSetCollectionColor={(id, color) => void setCollectionColorAction(id, color)}
+        onDeleteCollection={(id) => void deleteCollectionAction(id)}
+        onTransferFiles={(id) => void pickFilesIntoCollection(id)}
+        onOpenCollectionInBoard={(id) => void openCollectionInBoardAction(id)}
+        onOpenMergeModal={(srcId, dstId = null) => (mergeModal = { sourceId: srcId, targetId: dstId })}
+        onExportCollection={(id) => void exportCollectionAction(id)}
+        onAssignAssetsByDrop={(cid, assetIds) => void assignAssetsAction(cid, assetIds)}
+        onDropFolderOnFolder={(srcId, dstId) => (mergeModal = { sourceId: srcId, targetId: dstId })}
+        onApplySavedSearch={(saved) => void applySavedSearchAction(saved)}
+        onCreateSavedSearch={(name) => void createSavedSearchAction(name)}
+        onDeleteSavedSearch={(id) => void deleteSavedSearchAction(id)}
+      />
+    {/if}
+
     <section class="grid-pane" aria-label="Search results">
+      {#if activeCollection}
+        <div class="active-col-bar">
+          <div class="active-col-left">
+            <span
+              class="col-dot-lg"
+              style:background={lacquerVar(activeCollection.color_tag)}
+            ></span>
+            <h2 class="active-col-title">{activeCollection.name}</h2>
+            <span class="active-col-count">
+              {activeCollection.asset_count} {activeCollection.asset_count === 1 ? t.fileSingular : t.filePlural}
+            </span>
+          </div>
+          <div class="active-col-actions">
+            <button
+              type="button"
+              class="text-action"
+              onclick={() => void pickFilesIntoCollection(activeCollection.id)}
+            >
+              {t.activeFolderTransfer}
+            </button>
+            <button
+              type="button"
+              class="text-action"
+              onclick={() => void openCollectionInBoardAction(activeCollection.id)}
+            >
+              {t.activeFolderBoard}
+            </button>
+            {#if collections.length >= 2}
+              <button
+                type="button"
+                class="text-action"
+                onclick={() => (mergeModal = { sourceId: activeCollection.id, targetId: null })}
+              >
+                {t.activeFolderMerge}
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="text-action"
+              onclick={() => void exportCollectionAction(activeCollection.id)}
+            >
+              {t.activeFolderExport}
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if multiSelectedUnitIds.size >= 2}
+        <div class="batch-bar" role="region" aria-label={t.selectedItemsCount(multiSelectedUnitIds.size)}>
+          <span class="batch-count">{t.selectedItemsCount(multiSelectedUnitIds.size)}</span>
+          <div class="batch-actions">
+            {#if collections.length > 0}
+              <select
+                class="batch-select"
+                aria-label={t.addToFolderPlaceholder}
+                onchange={(e) => {
+                  const raw = (e.currentTarget as HTMLSelectElement).value;
+                  const cid = Number.parseInt(raw, 10);
+                  (e.currentTarget as HTMLSelectElement).value = "";
+                  if (Number.isFinite(cid)) {
+                    void assignAssetsAction(cid, selectedAssetIds);
+                  }
+                }}
+              >
+                <option value="">{t.addToFolderPlaceholder}</option>
+                {#each collections as c (c.id)}
+                  <option value={c.id}>{c.name}</option>
+                {/each}
+              </select>
+            {/if}
+            {#if filterCollectionId !== null}
+              <button
+                type="button"
+                class="text-action danger-action"
+                onclick={() => void removeAssetsFromActiveCollection(selectedAssetIds)}
+              >
+                {t.removeFromFolderBtn}
+              </button>
+            {/if}
+            <button type="button" class="text-action" onclick={() => void pinBatchToBoard()}>
+              {t.pinSelectedBtn}
+            </button>
+            <button type="button" class="text-action" onclick={clearMultiSelection}>
+              {t.clear}
+            </button>
+          </div>
+        </div>
+      {/if}
+
       {#if errorMessage}
         <p class="error-line">{errorMessage}</p>
       {/if}
@@ -1450,8 +2202,14 @@
             <button
               type="button"
               data-plate-idx={idx}
-              class={["list-row", idx === selectedIndex && "selected"]}
-              onclick={() => void selectIndex(idx)}
+              draggable="true"
+              ondragstart={(e) => handlePlateDragStart(e, hit)}
+              class={[
+                "list-row",
+                idx === selectedIndex && "selected",
+                multiSelectedUnitIds.has(hit.unit_id) && "multi-selected",
+              ]}
+              onclick={(e) => void handlePlateClick(e, idx, hit)}
               ondblclick={() => void openSelected()}
             >
               <div class="list-thumb-frame" style:background={rgbHex(hit.dominant_rgb)}>
@@ -1496,8 +2254,14 @@
             <button
               type="button"
               data-plate-idx={idx}
-              class={["plate", idx === selectedIndex && "selected"]}
-              onclick={() => void selectIndex(idx)}
+              draggable="true"
+              ondragstart={(e) => handlePlateDragStart(e, hit)}
+              class={[
+                "plate",
+                idx === selectedIndex && "selected",
+                multiSelectedUnitIds.has(hit.unit_id) && "multi-selected",
+              ]}
+              onclick={(e) => void handlePlateClick(e, idx, hit)}
               ondblclick={() => void openSelected()}
             >
               <div class="plate-mat">
@@ -1597,6 +2361,53 @@
           <pre class="preview-excerpt" bind:this={excerptEl}>{#each excerptSegments as seg}{#if seg.match}<mark class="ocr-mark">{seg.text}</mark>{:else}{seg.text}{/if}{/each}</pre>
         {/if}
 
+        <div class="detail-folders-row">
+          <span class="detail-folders-label">{t.itemFoldersLabel}</span>
+          {#each collections.filter((c) => detail?.collection_ids.includes(c.id)) as col (col.id)}
+            <button
+              type="button"
+              class="detail-folder-btn"
+              onclick={() => selectCollectionScope(col.id)}
+            >
+              <span class="sb-dot-inline" style:background={lacquerVar(col.color_tag)}></span>
+              <span>{col.name}</span>
+            </button>
+          {/each}
+          <div class="detail-folder-wrap">
+            <button
+              type="button"
+              class="detail-folder-add"
+              aria-expanded={showDetailFolderMenu}
+              onclick={() => (showDetailFolderMenu = !showDetailFolderMenu)}
+            >
+              {t.addFolderTagBtn}
+            </button>
+            {#if showDetailFolderMenu}
+              <div class="detail-folder-popover" role="menu" aria-label={t.itemFoldersLabel}>
+                {#if collections.length === 0}
+                  <span class="detail-folder-empty">{t.noFoveaFoldersYet}</span>
+                {:else}
+                  {#each collections as col (col.id)}
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={detail.collection_ids.includes(col.id)}
+                      class="detail-folder-option"
+                      onclick={() => void toggleDetailCollection(col.id)}
+                    >
+                      <span class="sb-dot-inline" style:background={lacquerVar(col.color_tag)}></span>
+                      <span class="detail-folder-opt-name">{col.name}</span>
+                      {#if detail.collection_ids.includes(col.id)}
+                        <span class="detail-folder-check">✓</span>
+                      {/if}
+                    </button>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </div>
+
         <div class="preview-actions">
           <button type="button" class="primary-action" onclick={() => void openSelected()}>
             {detail.kind === "pdf" ? t.openPage(detail.unit_index + 1) : t.open}<span class="btn-hint" aria-hidden="true">↵</span>
@@ -1670,10 +2481,35 @@
       </div>
     {/if}
 
+    {#if mergeModal && collections.length >= 2}
+      <MergeDialog
+        mode="collections"
+        options={mergeOptions}
+        initialSourceId={mergeModal.sourceId}
+        initialTargetId={mergeModal.targetId}
+        {lang}
+        busy={mergeBusy}
+        onConfirm={(src, dst, keep) => void confirmMergeCollections(src, dst, keep)}
+        onClose={() => {
+          if (!mergeBusy) mergeModal = null;
+        }}
+      />
+    {/if}
+
     {#if isDraggingOver}
       <div class="drop-overlay" aria-live="polite">
         <div class="drop-overlay-box">
-          <strong>{t.dropSpotlightTitle}</strong>
+          <strong>
+            {#if dropTargetCollectionId !== null}
+              {t.dropOntoFolderHint(
+                collections.find((c) => c.id === dropTargetCollectionId)?.name ?? "",
+              )}
+            {:else if activeCollection}
+              {t.dropOntoFolderHint(activeCollection.name)}
+            {:else}
+              {t.dropSpotlightTitle}
+            {/if}
+          </strong>
           <span>{t.dropSpotlightSub}</span>
         </div>
       </div>
@@ -1749,6 +2585,14 @@
           <div class="shortcut-row">
             <span>{t.scToggleView}</span>
             <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">L</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scToggleSidebar}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Shift</kbd><kbd class="keycap">E</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>{t.scMultiSelect}</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Shift</kbd></span>
           </div>
           <div class="shortcut-row">
             <span>{t.scQuickSelect}</span>

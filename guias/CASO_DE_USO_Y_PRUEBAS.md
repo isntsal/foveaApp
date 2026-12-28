@@ -77,6 +77,14 @@ Fovea resuelve exactamente eso, **100% en tu PC y sin subir nada a internet**:
    - **Qué debes ver:** ambas ventanas se cierran al instante sin bloquearse.
 5. Presiona **`Alt+Space`** para despertar Fovea al instante, o **`Ctrl+Q`** cuando quieras cerrarlo del todo.
 
+### Prueba 5 — Carpetas de Fovea, búsquedas fijadas, transferencia *in-place* y fusión (Fase 4)
+1. En **Buscar**, pulsa **`Carpetas`** (o **`Ctrl+Shift+E`**) para abrir la barra lateral con *Todo el catálogo*, *Búsquedas fijadas*, *Carpetas de Fovea* y *Fuentes en disco*.
+2. Crea dos carpetas con **`+`** en *Carpetas de Fovea* (elige nombre y color de laca: Esmeralda, Cobalto, Ocre o Carmín). Tus archivos originales **no se mueven ni duplican**.
+3. Arrastra archivos desde Windows sobre una carpeta (o usa su menú **`⋯` → `Transferir archivos…`**) para indexarlos *in-place* y vincularlos al instante. Si alguna vez deseas reunir copias físicas en una carpeta normal de Windows, usa **`⋯` → `Exportar copia a Windows…`**.
+4. Selecciona varios resultados con **`Ctrl+Clic`** o **`Shift+Clic`** y asígnalos en bloque desde la barra superior o arrastrándolos sobre una carpeta de la barra lateral.
+5. Para unir dos carpetas, arrastra una sobre otra (o pulsa **`Fusionar…`**): elige si *Absorber y eliminar origen* o *Mantener carpeta origen*. La fusión deduplica vínculos en una sola transacción sin tocar el disco.
+6. En el **Tablero visual**, abre el menú del título del tablero para usar **`Traer carpeta de Fovea…`** o **`Fusionar con otro tablero…`** (las tarjetas origen se añaden `120 px` a la derecha sin solaparse, conservando sus notas).
+
 ---
 
 ## 4. Bitácora rápida de tus impresiones

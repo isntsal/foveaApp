@@ -13,7 +13,7 @@ export const commands = {
 	searchByClipboardImage: (filter: SearchFilter_Deserialize, limit: number, options?: InvokeOptions) => typedError<SearchResponse_Serialize, string>(__TAURI_INVOKE("search_by_clipboard_image", { filter, limit }, options)),
 	inspectClipboard: (options?: InvokeOptions) => typedError<ClipboardInspection, string>(__TAURI_INVOKE("inspect_clipboard", undefined, options)),
 	importPaths: (paths: string[], pinBoardId: number | null, options?: InvokeOptions) => typedError<ImportPathsResult, string>(__TAURI_INVOKE("import_paths", { paths, pinBoardId }, options)),
-	saveClipboardImageAndIndex: (bytesBase64: string | null, pinBoardId: number | null, options?: InvokeOptions) => typedError<ImportPathsResult, string>(__TAURI_INVOKE("save_clipboard_image_and_index", { bytesBase64, pinBoardId }, options)),
+	saveClipboardImageAndIndex: (bytesBase64: string | null, pinBoardId: number | null, collectionId: number | null, options?: InvokeOptions) => typedError<ImportPathsResult, string>(__TAURI_INVOKE("save_clipboard_image_and_index", { bytesBase64, pinBoardId, collectionId }, options)),
 	getUnitDetail: (unitId: number, options?: InvokeOptions) => typedError<UnitDetail_Serialize | null, string>(__TAURI_INVOKE("get_unit_detail", { unitId }, options)),
 	copyUnitText: (unitId: number, options?: InvokeOptions) => typedError<string, string>(__TAURI_INVOKE("copy_unit_text", { unitId }, options)),
 	openUnit: (unitId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_unit", { unitId }, options)),
@@ -55,11 +55,30 @@ export const commands = {
 	getModelStatus: (options?: InvokeOptions) => typedError<ModelSetupStatus, string>(__TAURI_INVOKE("get_model_status", undefined, options)),
 	startModelDownload: (manifestUrl: string | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("start_model_download", { manifestUrl }, options)),
 	cancelModelDownload: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("cancel_model_download", undefined, options)),
+	listCollections: (options?: InvokeOptions) => typedError<CollectionSummary[], string>(__TAURI_INVOKE("list_collections", undefined, options)),
+	createCollection: (name: string, colorTag: CollectionColor, options?: InvokeOptions) => typedError<CollectionSummary, string>(__TAURI_INVOKE("create_collection", { name, colorTag }, options)),
+	renameCollection: (collectionId: number, name: string, options?: InvokeOptions) => typedError<CollectionSummary, string>(__TAURI_INVOKE("rename_collection", { collectionId, name }, options)),
+	setCollectionColor: (collectionId: number, colorTag: CollectionColor, options?: InvokeOptions) => typedError<CollectionSummary, string>(__TAURI_INVOKE("set_collection_color", { collectionId, colorTag }, options)),
+	deleteCollection: (collectionId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("delete_collection", { collectionId }, options)),
+	assignAssetsToCollection: (collectionId: number, assetIds: number[], options?: InvokeOptions) => typedError<number, string>(__TAURI_INVOKE("assign_assets_to_collection", { collectionId, assetIds }, options)),
+	removeAssetsFromCollection: (collectionId: number, assetIds: number[], options?: InvokeOptions) => typedError<number, string>(__TAURI_INVOKE("remove_assets_from_collection", { collectionId, assetIds }, options)),
+	transferPathsToCollection: (collectionId: number, paths: string[], options?: InvokeOptions) => typedError<TransferToCollectionResult, string>(__TAURI_INVOKE("transfer_paths_to_collection", { collectionId, paths }, options)),
+	pickFilesForCollection: (collectionId: number, lang: string | null, options?: InvokeOptions) => typedError<TransferToCollectionResult | null, string>(__TAURI_INVOKE("pick_files_for_collection", { collectionId, lang }, options)),
+	exportCollectionToFolder: (collectionId: number, lang: string | null, options?: InvokeOptions) => typedError<ExportCollectionResult | null, string>(__TAURI_INVOKE("export_collection_to_folder", { collectionId, lang }, options)),
+	mergeCollections: (sourceId: number, targetId: number, keepSource: boolean, options?: InvokeOptions) => typedError<MergeCollectionsResult, string>(__TAURI_INVOKE("merge_collections", { sourceId, targetId, keepSource }, options)),
+	mergeBoards: (sourceBoardId: number, targetBoardId: number, keepSource: boolean, options?: InvokeOptions) => typedError<MergeBoardsResult, string>(__TAURI_INVOKE("merge_boards", { sourceBoardId, targetBoardId, keepSource }, options)),
+	openCollectionInBoard: (collectionId: number, options?: InvokeOptions) => typedError<BoardSummary, string>(__TAURI_INVOKE("open_collection_in_board", { collectionId }, options)),
+	populateBoardFromCollection: (boardId: number, collectionId: number, limit: number, options?: InvokeOptions) => typedError<number, string>(__TAURI_INVOKE("populate_board_from_collection", { boardId, collectionId, limit }, options)),
+	pinUnitsToBoard: (unitIds: number[], boardId: number | null, options?: InvokeOptions) => typedError<number, string>(__TAURI_INVOKE("pin_units_to_board", { unitIds, boardId }, options)),
+	listSavedSearches: (options?: InvokeOptions) => typedError<SavedSearch_Serialize[], string>(__TAURI_INVOKE("list_saved_searches", undefined, options)),
+	createSavedSearch: (name: string, query: string, filter: SearchFilter_Deserialize, options?: InvokeOptions) => typedError<SavedSearch_Serialize, string>(__TAURI_INVOKE("create_saved_search", { name, query, filter }, options)),
+	deleteSavedSearch: (savedSearchId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("delete_saved_search", { savedSearchId }, options)),
 };
 
 /** Events */
 export const events = {
 	boardUpdatedEvent: makeEvent<BoardUpdatedEvent, BoardUpdatedEvent>("board-updated-event"),
+	collectionsUpdatedEvent: makeEvent<CollectionsUpdatedEvent_Serialize, CollectionsUpdatedEvent_Deserialize>("collections-updated-event"),
 	indexingProgressEvent: makeEvent<IndexingProgressEvent_Serialize, IndexingProgressEvent_Deserialize>("indexing-progress-event"),
 	modelDownloadProgressEvent: makeEvent<ModelDownloadProgressEvent_Serialize, ModelDownloadProgressEvent_Deserialize>("model-download-progress-event"),
 };
@@ -195,6 +214,40 @@ export type ClipboardInspection = {
 	has_bitmap: boolean,
 };
 
+export type CollectionColor = "emerald" | "cobalt" | "ochre" | "carmine";
+
+export type CollectionSummary = {
+	id: number,
+	name: string,
+	color_tag: CollectionColor,
+	asset_count: number,
+	created_ms: number,
+	updated_ms: number,
+};
+
+export type CollectionsUpdatedEvent = CollectionsUpdatedEvent_Serialize | CollectionsUpdatedEvent_Deserialize;
+
+export type CollectionsUpdatedEvent_Deserialize = CollectionsUpdatedPayload_Deserialize;
+
+export type CollectionsUpdatedEvent_Serialize = CollectionsUpdatedPayload_Serialize;
+
+export type CollectionsUpdatedPayload = CollectionsUpdatedPayload_Serialize | CollectionsUpdatedPayload_Deserialize;
+
+export type CollectionsUpdatedPayload_Deserialize = {
+	collection_id?: number | null,
+};
+
+export type CollectionsUpdatedPayload_Serialize = {
+	collection_id: number | null,
+};
+
+export type ExportCollectionResult = {
+	destination_dir: string,
+	copied_count: number,
+	skipped_missing: number,
+	renamed_collisions: number,
+};
+
 export type ImportPathsResult = {
 	folders_added: number,
 	files_queued: number,
@@ -226,6 +279,21 @@ export type IndexingProgress_Serialize = {
 	indexed_session: number,
 	current_file: string | null,
 	last_error: string | null,
+};
+
+export type MergeBoardsResult = {
+	target_board_id: number,
+	moved_count: number,
+	offset_x: number | null,
+	source_deleted: boolean,
+};
+
+export type MergeCollectionsResult = {
+	target_id: number,
+	merged_count: number,
+	duplicate_count: number,
+	total_after: number,
+	source_deleted: boolean,
 };
 
 export type ModelDownloadProgress = ModelDownloadProgress_Serialize | ModelDownloadProgress_Deserialize;
@@ -285,16 +353,42 @@ export type ModelSetupStatus = {
 	files: ModelFileStatus[],
 };
 
+export type SavedSearch = SavedSearch_Serialize | SavedSearch_Deserialize;
+
+export type SavedSearch_Deserialize = {
+	id: number,
+	name: string,
+	query: string,
+	kind?: AssetKind | null,
+	root_id?: number | null,
+	collection_id?: number | null,
+	created_ms: number,
+	updated_ms: number,
+};
+
+export type SavedSearch_Serialize = {
+	id: number,
+	name: string,
+	query: string,
+	kind: AssetKind | null,
+	root_id: number | null,
+	collection_id: number | null,
+	created_ms: number,
+	updated_ms: number,
+};
+
 export type SearchFilter = SearchFilter_Serialize | SearchFilter_Deserialize;
 
 export type SearchFilter_Deserialize = {
 	root_id?: number | null,
 	kind?: AssetKind | null,
+	collection_id?: number | null,
 };
 
 export type SearchFilter_Serialize = {
 	root_id: number | null,
 	kind: AssetKind | null,
+	collection_id: number | null,
 };
 
 export type SearchHit = SearchHit_Serialize | SearchHit_Deserialize;
@@ -345,6 +439,15 @@ export type SearchResponse_Serialize = {
 	total_indexed_units: number,
 };
 
+export type TransferToCollectionResult = {
+	collection_id: number,
+	assigned_count: number,
+	files_queued: number,
+	files_already_indexed: number,
+	folders_added: number,
+	unsupported_skipped: number,
+};
+
 export type UnitDetail = UnitDetail_Serialize | UnitDetail_Deserialize;
 
 export type UnitDetail_Deserialize = {
@@ -360,6 +463,7 @@ export type UnitDetail_Deserialize = {
 	thumb_key?: string | null,
 	dominant_rgb?: number | null,
 	extracted_text: string,
+	collection_ids?: number[],
 };
 
 export type UnitDetail_Serialize = {
@@ -375,6 +479,7 @@ export type UnitDetail_Serialize = {
 	thumb_key: string | null,
 	dominant_rgb: number | null,
 	extracted_text: string,
+	collection_ids: number[],
 };
 
 export type WatchedRootInfo = {

@@ -270,6 +270,94 @@ export const STRINGS = {
     boardsListLabel: "Boards",
     boardActionsLabel: "Board actions",
     changeShortcutBtn: "Edit",
+
+    // Fase 4: Fovea folders, saved searches, transfer, export & merge
+    foldersSidebarBtn: "Folders",
+    foldersSidebarTitle: "Toggle folders sidebar (Ctrl+Shift+E)",
+    sidebarAllItems: "All items",
+    sidebarSavedSearches: "Saved searches",
+    sidebarFoveaFolders: "Fovea folders",
+    sidebarDiskSources: "Disk sources",
+    sidebarEmptyFolders: "Create a folder to group files without moving them.",
+    sidebarEmptySearches: "Save the current query or filter to jump back fast.",
+    newFolderBtn: "New folder",
+    folderNamePlaceholder: "Folder name",
+    saveSearchBtn: "Save search",
+    saveSearchTitle: "Save current search and filter",
+    saveSearchPlaceholder: "Search name",
+    folderActionsAria: "Folder actions",
+    folderColorLabel: "Folder color",
+    colorEmerald: "Emerald",
+    colorCobalt: "Cobalt",
+    colorOchre: "Ochre",
+    colorCarmine: "Carmine",
+    transferFilesAction: "Transfer files…",
+    openFolderInBoard: "Open in board",
+    mergeIntoFolder: "Merge into folder…",
+    exportFolderCopy: "Export copy to Windows…",
+    deleteFolderAction: "Delete folder",
+    deleteFolderConfirm: "Confirm delete?",
+    zeroLockInShort: "Originals stay untouched on disk.",
+    folderCreated: (name: string) => `Created folder ${name}`,
+    folderRenamed: (name: string) => `Renamed folder to ${name}`,
+    folderDeleted: (name: string) => `Deleted folder ${name} (files kept on disk)`,
+    savedSearchCreated: (name: string) => `Saved search ${name}`,
+    savedSearchRemoved: (name: string) => `Removed saved search ${name}`,
+    assignedToFolder: (n: number, name: string) =>
+      `Added ${n} ${n === 1 ? "item" : "items"} to ${name}`,
+    removedFromFolder: (n: number, name: string) =>
+      `Removed ${n} ${n === 1 ? "item" : "items"} from ${name}`,
+    transferDone: (assigned: number, queued: number, name: string) =>
+      queued > 0
+        ? `Linked ${assigned} ${assigned === 1 ? "file" : "files"} to ${name} · indexing ${queued}`
+        : `Linked ${assigned} ${assigned === 1 ? "file" : "files"} to ${name}`,
+    exportDone: (copied: number, renamed: number, skipped: number) => {
+      const parts = [`Copied ${copied} ${copied === 1 ? "file" : "files"}`];
+      if (renamed > 0) parts.push(`${renamed} renamed`);
+      if (skipped > 0) parts.push(`${skipped} missing`);
+      return parts.join(" · ");
+    },
+    dropOntoFolderHint: (name: string) => `Drop files to link into ${name}`,
+    addToFolderPlaceholder: "Add to folder…",
+    removeFromFolderBtn: "Remove from folder",
+    pinSelectedBtn: "Pin to board",
+    pinnedBatch: (n: number) => `Pinned ${n} ${n === 1 ? "item" : "items"} to board`,
+    itemFoldersLabel: "Folders",
+    addFolderTagBtn: "+ Folder",
+    mergeFoldersTitle: "Merge folders",
+    mergeBoardsTitle: "Merge boards",
+    mergeSourceLabel: "Source",
+    mergeTargetLabel: "Destination",
+    mergeAbsorbOption: "Absorb and delete source",
+    mergeKeepFolderOption: "Keep source folder",
+    mergeKeepBoardOption: "Keep source board",
+    selectedItemsCount: (n: number) => `${n} selected`,
+    mergeConfirmBtn: "Merge",
+    mergeFoldersNotice:
+      "Links are combined atomically without duplicates. Original files on disk are never moved or modified.",
+    mergeBoardsNotice:
+      "Source cards are placed 120 px to the right of destination cards with no overlap, keeping all notes.",
+    mergeSummaryCount: (srcCount: number, dstCount: number) =>
+      `Source: ${srcCount} · Destination: ${dstCount}`,
+    mergedFoldersToast: (added: number, dups: number, total: number) =>
+      `Merged ${added} (${dups} duplicates skipped) · ${total} total`,
+    mergedBoardsToast: (moved: number) =>
+      `Merged ${moved} ${moved === 1 ? "card" : "cards"} with +120 px spacing`,
+    mergeWithBoardAction: "Merge with another board…",
+    addFromFolderAction: "Add from Fovea folder…",
+    noFoveaFoldersYet: "No Fovea folders yet",
+    addedFromFolderToast: (n: number, name: string) =>
+      n > 0
+        ? `Added ${n} ${n === 1 ? "card" : "cards"} from ${name}`
+        : `All cards from ${name} are already on this board`,
+    scToggleSidebar: "Toggle folders sidebar",
+    scMultiSelect: "Multi-select items",
+    activeFolderTransfer: "Transfer files",
+    activeFolderBoard: "Board",
+    activeFolderMerge: "Merge…",
+    activeFolderExport: "Export…",
+    mergeDialogNeedTwoFolders: "Create at least two folders to merge.",
+    mergeDialogNeedTwoBoards: "Create at least two boards to merge.",
   },
 
   es: {
@@ -519,6 +607,95 @@ export const STRINGS = {
     boardsListLabel: "Tableros",
     boardActionsLabel: "Acciones del tablero",
     changeShortcutBtn: "Editar",
+
+    // Fase 4: Carpetas de Fovea, búsquedas fijadas, transferencia, exportación y fusión
+    foldersSidebarBtn: "Carpetas",
+    foldersSidebarTitle: "Mostrar u ocultar barra de carpetas (Ctrl+Shift+E)",
+    sidebarAllItems: "Todo el catálogo",
+    sidebarSavedSearches: "Búsquedas fijadas",
+    sidebarFoveaFolders: "Carpetas de Fovea",
+    sidebarDiskSources: "Fuentes en disco",
+    sidebarEmptyFolders: "Crea una carpeta para agrupar archivos sin moverlos.",
+    sidebarEmptySearches: "Guarda la búsqueda actual para volver en un clic.",
+    newFolderBtn: "Nueva carpeta",
+    folderNamePlaceholder: "Nombre de la carpeta",
+    saveSearchBtn: "Fijar búsqueda",
+    saveSearchTitle: "Guardar la búsqueda y filtro actuales",
+    saveSearchPlaceholder: "Nombre de la búsqueda",
+    folderActionsAria: "Acciones de carpeta",
+    folderColorLabel: "Color de carpeta",
+    colorEmerald: "Esmeralda",
+    colorCobalt: "Cobalto",
+    colorOchre: "Ocre",
+    colorCarmine: "Carmín",
+    transferFilesAction: "Transferir archivos…",
+    openFolderInBoard: "Abrir en tablero",
+    mergeIntoFolder: "Fusionar con carpeta…",
+    exportFolderCopy: "Exportar copia a Windows…",
+    deleteFolderAction: "Eliminar carpeta",
+    deleteFolderConfirm: "¿Confirmar?",
+    zeroLockInShort: "Los archivos originales no se mueven ni alteran.",
+    folderCreated: (name: string) => `Carpeta ${name} creada`,
+    folderRenamed: (name: string) => `Carpeta renombrada a ${name}`,
+    folderDeleted: (name: string) => `Carpeta ${name} eliminada (archivos intactos en disco)`,
+    savedSearchCreated: (name: string) => `Búsqueda ${name} fijada`,
+    savedSearchRemoved: (name: string) => `Búsqueda ${name} eliminada`,
+    assignedToFolder: (n: number, name: string) =>
+      `${n} ${n === 1 ? "elemento añadido" : "elementos añadidos"} a ${name}`,
+    removedFromFolder: (n: number, name: string) =>
+      `${n} ${n === 1 ? "elemento quitado" : "elementos quitados"} de ${name}`,
+    transferDone: (assigned: number, queued: number, name: string) =>
+      queued > 0
+        ? `${assigned} ${assigned === 1 ? "archivo vinculado" : "archivos vinculados"} a ${name} · indexando ${queued}`
+        : `${assigned} ${assigned === 1 ? "archivo vinculado" : "archivos vinculados"} a ${name}`,
+    exportDone: (copied: number, renamed: number, skipped: number) => {
+      const parts = [`${copied} ${copied === 1 ? "archivo copiado" : "archivos copiados"}`];
+      if (renamed > 0) parts.push(`${renamed} renombrados`);
+      if (skipped > 0) parts.push(`${skipped} no encontrados`);
+      return parts.join(" · ");
+    },
+    dropOntoFolderHint: (name: string) => `Suelta para vincular en ${name}`,
+    addToFolderPlaceholder: "Añadir a carpeta…",
+    removeFromFolderBtn: "Quitar de carpeta",
+    pinSelectedBtn: "Fijar al tablero",
+    pinnedBatch: (n: number) =>
+      `${n} ${n === 1 ? "elemento fijado" : "elementos fijados"} al tablero`,
+    itemFoldersLabel: "Carpetas",
+    addFolderTagBtn: "+ Carpeta",
+    mergeFoldersTitle: "Fusionar carpetas",
+    mergeBoardsTitle: "Fusionar tableros",
+    mergeSourceLabel: "Origen",
+    mergeTargetLabel: "Destino",
+    mergeAbsorbOption: "Absorber y eliminar origen",
+    mergeKeepFolderOption: "Mantener carpeta origen",
+    mergeKeepBoardOption: "Mantener tablero origen",
+    selectedItemsCount: (n: number) => `${n} seleccionados`,
+    mergeConfirmBtn: "Fusionar",
+    mergeFoldersNotice:
+      "Los vínculos se unen en una transacción sin duplicados. Los archivos originales en disco nunca se mueven ni modifican.",
+    mergeBoardsNotice:
+      "Las tarjetas de origen se colocan 120 px a la derecha del destino sin solaparse, conservando todas sus notas.",
+    mergeSummaryCount: (srcCount: number, dstCount: number) =>
+      `Origen: ${srcCount} · Destino: ${dstCount}`,
+    mergedFoldersToast: (added: number, dups: number, total: number) =>
+      `Fusionados ${added} (${dups} duplicados omitidos) · ${total} en total`,
+    mergedBoardsToast: (moved: number) =>
+      `${moved} ${moved === 1 ? "tarjeta fusionada" : "tarjetas fusionadas"} con separación +120 px`,
+    mergeWithBoardAction: "Fusionar con otro tablero…",
+    addFromFolderAction: "Traer carpeta de Fovea…",
+    noFoveaFoldersYet: "Aún no hay carpetas de Fovea",
+    addedFromFolderToast: (n: number, name: string) =>
+      n > 0
+        ? `${n} ${n === 1 ? "tarjeta añadida" : "tarjetas añadidas"} desde ${name}`
+        : `Todas las tarjetas de ${name} ya están en este tablero`,
+    scToggleSidebar: "Barra de carpetas",
+    scMultiSelect: "Selección múltiple",
+    activeFolderTransfer: "Transferir archivos",
+    activeFolderBoard: "Tablero",
+    activeFolderMerge: "Fusionar…",
+    activeFolderExport: "Exportar…",
+    mergeDialogNeedTwoFolders: "Crea al menos dos carpetas para fusionar.",
+    mergeDialogNeedTwoBoards: "Crea al menos dos tableros para fusionar.",
   },
 } as const;
 

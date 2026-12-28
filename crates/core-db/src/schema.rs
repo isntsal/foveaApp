@@ -5,6 +5,7 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+PRAGMA temp_store = MEMORY;
 
 CREATE TABLE IF NOT EXISTS watched_roots (
     id INTEGER PRIMARY KEY,
@@ -85,6 +86,36 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
     attempts INTEGER NOT NULL DEFAULT 0,
     next_retry_ms INTEGER NOT NULL DEFAULT 0,
     last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS collections (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    color_tag TEXT NOT NULL DEFAULT 'emerald'
+        CHECK (color_tag IN ('emerald', 'cobalt', 'ochre', 'carmine')),
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS collection_assets (
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    added_ms INTEGER NOT NULL,
+    PRIMARY KEY (collection_id, asset_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_collection_assets_asset
+    ON collection_assets(asset_id);
+
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    query TEXT NOT NULL,
+    kind TEXT CHECK (kind IS NULL OR kind IN ('image', 'pdf', 'text')),
+    root_id INTEGER REFERENCES watched_roots(id) ON DELETE SET NULL,
+    collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
 );
 "#;
 

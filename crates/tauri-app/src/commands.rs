@@ -3,7 +3,7 @@ use crate::clipboard::{
 };
 use crate::state::{AppSettings, AppState, save_settings};
 use base64::Engine;
-use core_db::ReconcileOutcome;
+use core_db::{MemexDb, ReconcileOutcome};
 use core_indexer::{
     BOUNDED_BATCH_CAPACITY, check_local_models, classify_kind, collect_supported_files_in_dir,
     commit_processed_job, download_manifest_resumable, execute_job, fetch_manifest,
@@ -11,9 +11,11 @@ use core_indexer::{
 };
 use memex_types::{
     AppStatus, AssetKind, BoardDetail, BoardNodeItem, BoardNodeLayoutUpdate, BoardSummary,
-    BoardUpdatedPayload, ClipboardInspection, EMBEDDING_DIM, ImportPathsResult, IndexingProgress,
-    ModelDownloadProgress, ModelSetupStatus, SearchFilter, SearchResponse, UnitDetail,
-    WatchedRootInfo, WorkerRequest, WorkerResponse,
+    BoardUpdatedPayload, ClipboardInspection, CollectionColor, CollectionSummary,
+    CollectionsUpdatedPayload, EMBEDDING_DIM, ExportCollectionResult, ImportPathsResult,
+    IndexingProgress, MergeBoardsResult, MergeCollectionsResult, ModelDownloadProgress,
+    ModelSetupStatus, SavedSearch, SearchFilter, SearchResponse, TransferToCollectionResult,
+    UnitDetail, WatchedRootInfo, WorkerRequest, WorkerResponse,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -37,6 +39,9 @@ pub struct BoardUpdatedEvent(pub BoardUpdatedPayload);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
 pub struct ModelDownloadProgressEvent(pub ModelDownloadProgress);
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+pub struct CollectionsUpdatedEvent(pub CollectionsUpdatedPayload);
 
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
@@ -810,6 +815,7 @@ pub async fn save_clipboard_image_and_index(
     state: State<'_, Arc<AppState>>,
     bytes_base64: Option<String>,
     pin_board_id: Option<i64>,
+    collection_id: Option<i64>,
 ) -> Result<ImportPathsResult, String> {
     let st = Arc::clone(state.inner());
     run_blocking(move || {
@@ -824,12 +830,34 @@ pub async fn save_clipboard_image_and_index(
         fs::create_dir_all(&st.clips_dir).map_err(|e| e.to_string())?;
         let dest = st.clips_dir.join(format!("clip_{}.png", now_ms()));
         save_image_bytes_or_clipboard_png(raw_opt.as_deref(), &dest)?;
-        import_paths_sync(
-            &app,
-            &st,
-            vec![dest.to_string_lossy().to_string()],
-            pin_board_id,
-        )
+        let path_str = dest.to_string_lossy().to_string();
+        if let Some(cid) = collection_id {
+            let (transfer, _) = {
+                let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+                transfer_paths_to_collection_core(
+                    &db,
+                    cid,
+                    std::slice::from_ref(&path_str),
+                    now_ms(),
+                )?
+            };
+            if transfer.files_queued > 0 {
+                spawn_background_drain(app.clone(), Arc::clone(&st));
+            }
+            let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+                collection_id: Some(cid),
+            })
+            .emit(&app);
+            return Ok(ImportPathsResult {
+                folders_added: transfer.folders_added,
+                files_queued: transfer.files_queued,
+                files_already_indexed: transfer.files_already_indexed,
+                unsupported_skipped: transfer.unsupported_skipped,
+                pinned_immediately: 0,
+                pending_pin_assets: 0,
+            });
+        }
+        import_paths_sync(&app, &st, vec![path_str], pin_board_id)
     })
     .await
 }
@@ -1514,4 +1542,849 @@ pub async fn start_model_download(
 pub async fn cancel_model_download(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.download_cancel.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+// --- Fovea Folders (Zero-Lock-In Collections), Transfer, Export, Merge & Saved Searches ---
+
+pub(crate) fn transfer_paths_to_collection_core(
+    db: &MemexDb,
+    collection_id: i64,
+    raw_paths: &[String],
+    now: i64,
+) -> Result<(TransferToCollectionResult, Vec<PathBuf>), String> {
+    if db
+        .get_collection(collection_id)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Err("folder not found".into());
+    }
+
+    let active_roots: Vec<(i64, PathBuf)> = db
+        .list_roots_with_counts()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|r| r.enabled)
+        .map(|r| (r.id, PathBuf::from(r.path)))
+        .collect();
+
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut asset_ids: Vec<i64> = Vec::new();
+    let mut seen_assets: HashSet<i64> = HashSet::new();
+    let mut watched_dirs_to_attach: Vec<(i64, PathBuf)> = Vec::new();
+    let mut files_queued = 0u32;
+    let mut files_already_indexed = 0u32;
+    let mut folders_added = 0u32;
+    let mut unsupported_skipped = 0u32;
+
+    let mut record_outcome = |outcome: ReconcileOutcome| match outcome {
+        ReconcileOutcome::NeedsIngest { asset_id } => {
+            files_queued += 1;
+            if seen_assets.insert(asset_id) {
+                asset_ids.push(asset_id);
+            }
+        }
+        ReconcileOutcome::Unchanged { asset_id }
+        | ReconcileOutcome::ReconciledMove { asset_id } => {
+            files_already_indexed += 1;
+            if seen_assets.insert(asset_id) {
+                asset_ids.push(asset_id);
+            }
+        }
+    };
+
+    for raw in raw_paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        let canonical = fs::canonicalize(&path).unwrap_or(path);
+        let clean = strip_win_verbatim_prefix(&canonical);
+        let dedup_key = clean.to_string_lossy().to_ascii_lowercase();
+        if !seen_paths.insert(dedup_key) {
+            continue;
+        }
+
+        if clean.is_dir() {
+            let root_id = db.register_root(&clean).map_err(|e| e.to_string())?;
+            folders_added += 1;
+            watched_dirs_to_attach.push((root_id, clean.clone()));
+            for full in collect_supported_files_in_dir(&clean) {
+                if let Ok(Some(outcome)) = reconcile_single_file(db, root_id, &clean, &full) {
+                    record_outcome(outcome);
+                }
+            }
+            continue;
+        }
+
+        if !clean.is_file() || classify_kind(&clean).is_none() {
+            unsupported_skipped += 1;
+            continue;
+        }
+        let Some(parent) = clean.parent() else {
+            unsupported_skipped += 1;
+            continue;
+        };
+
+        let matched_root = active_roots
+            .iter()
+            .filter(|(_, root_p)| clean.starts_with(root_p))
+            .max_by_key(|(_, root_p)| root_p.as_os_str().len())
+            .cloned();
+
+        let (root_id, root_path) = if let Some((id, rp)) = matched_root {
+            (id, rp)
+        } else {
+            let id = db.register_file_root(parent).map_err(|e| e.to_string())?;
+            (id, parent.to_path_buf())
+        };
+
+        match reconcile_single_file(db, root_id, &root_path, &clean).map_err(|e| e.to_string())? {
+            Some(outcome) => record_outcome(outcome),
+            None => unsupported_skipped += 1,
+        }
+    }
+
+    let assigned = db
+        .assign_assets_to_collection(collection_id, &asset_ids, now)
+        .map_err(|e| e.to_string())? as u32;
+
+    let mut dirs_only = Vec::with_capacity(watched_dirs_to_attach.len());
+    for (_, dir) in watched_dirs_to_attach {
+        dirs_only.push(dir);
+    }
+
+    Ok((
+        TransferToCollectionResult {
+            collection_id,
+            assigned_count: assigned,
+            files_queued,
+            files_already_indexed,
+            folders_added,
+            unsupported_skipped,
+        },
+        dirs_only,
+    ))
+}
+
+fn unique_copy_destination(dest_dir: &Path, src_path: &Path, file_name: &str) -> (PathBuf, bool) {
+    let candidate = dest_dir.join(file_name);
+    let src_canon = fs::canonicalize(src_path).ok();
+    let cand_same_as_src = src_canon.is_some() && fs::canonicalize(&candidate).ok() == src_canon;
+    if !candidate.exists() && !cand_same_as_src {
+        return (candidate, false);
+    }
+
+    let name_path = Path::new(file_name);
+    let stem = name_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let ext = name_path.extension().and_then(|s| s.to_str());
+    for idx in 2..=10_000u32 {
+        let next_name = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({idx}).{e}"),
+            _ => format!("{stem} ({idx})"),
+        };
+        let next_path = dest_dir.join(next_name);
+        if !next_path.exists() {
+            return (next_path, true);
+        }
+    }
+    (dest_dir.join(format!("{stem} ({}).bak", now_ms())), true)
+}
+
+pub(crate) fn export_collection_to_dir_sync(
+    db: &MemexDb,
+    collection_id: i64,
+    dest_dir: &Path,
+) -> Result<ExportCollectionResult, String> {
+    if !dest_dir.exists() {
+        fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    }
+    if !dest_dir.is_dir() {
+        return Err("destination must be a folder".into());
+    }
+    let files = db
+        .list_collection_export_files(collection_id)
+        .map_err(|e| e.to_string())?;
+
+    let mut copied_count = 0u32;
+    let mut skipped_missing = 0u32;
+    let mut renamed_collisions = 0u32;
+
+    for (_asset_id, src_path, file_name) in files {
+        if !src_path.is_file() {
+            skipped_missing += 1;
+            continue;
+        }
+        let (target_path, renamed) = unique_copy_destination(dest_dir, &src_path, &file_name);
+        fs::copy(&src_path, &target_path).map_err(|e| e.to_string())?;
+        copied_count += 1;
+        if renamed {
+            renamed_collisions += 1;
+        }
+    }
+
+    Ok(ExportCollectionResult {
+        destination_dir: strip_win_verbatim_prefix(dest_dir)
+            .to_string_lossy()
+            .to_string(),
+        copied_count,
+        skipped_missing,
+        renamed_collisions,
+    })
+}
+
+fn supported_file_filter_labels(
+    is_es: bool,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    if is_es {
+        (
+            "Archivos compatibles (Imágenes, PDF, Notas)",
+            "Imágenes (PNG, JPG, WebP)",
+            "Documentos PDF",
+            "Notas de texto y código",
+        )
+    } else {
+        (
+            "Supported files (Images, PDF, Notes)",
+            "Images (PNG, JPG, WebP)",
+            "PDF Documents",
+            "Text & Code Notes",
+        )
+    }
+}
+
+#[tauri::command]
+pub async fn list_collections(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CollectionSummary>, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.list_collections().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    color_tag: CollectionColor,
+) -> Result<CollectionSummary, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let col = db
+            .create_collection(&name, color_tag, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(col.id),
+        })
+        .emit(&app);
+        Ok(col)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rename_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    name: String,
+) -> Result<CollectionSummary, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let col = db
+            .rename_collection(collection_id, &name, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(col.id),
+        })
+        .emit(&app);
+        Ok(col)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_collection_color(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    color_tag: CollectionColor,
+) -> Result<CollectionSummary, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let col = db
+            .set_collection_color(collection_id, color_tag, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(col.id),
+        })
+        .emit(&app);
+        Ok(col)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+) -> Result<(), String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.delete_collection(collection_id)
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: None,
+        })
+        .emit(&app);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn assign_assets_to_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    asset_ids: Vec<i64>,
+) -> Result<u64, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let added = db
+            .assign_assets_to_collection(collection_id, &asset_ids, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(collection_id),
+        })
+        .emit(&app);
+        Ok(added)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_assets_from_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    asset_ids: Vec<i64>,
+) -> Result<u64, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let removed = db
+            .remove_assets_from_collection(collection_id, &asset_ids, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(collection_id),
+        })
+        .emit(&app);
+        Ok(removed)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn transfer_paths_to_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    paths: Vec<String>,
+) -> Result<TransferToCollectionResult, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let (result, dirs) = {
+            let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            transfer_paths_to_collection_core(&db, collection_id, &paths, now_ms())?
+        };
+        for dir in dirs {
+            let _ = register_watched_folder_sync(&app, &st, &dir.to_string_lossy());
+        }
+        if result.files_queued > 0 {
+            spawn_background_drain(app.clone(), Arc::clone(&st));
+        }
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(collection_id),
+        })
+        .emit(&app);
+        Ok(result)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pick_files_for_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    lang: Option<String>,
+) -> Result<Option<TransferToCollectionResult>, String> {
+    let st = Arc::clone(state.inner());
+    let is_es = lang
+        .as_deref()
+        .is_some_and(|l| l.eq_ignore_ascii_case("es"));
+    run_blocking(move || {
+        let title = if is_es {
+            "Selecciona archivos para transferir a esta carpeta (sin mover los originales)"
+        } else {
+            "Select files to transfer into this folder (originals stay untouched)"
+        };
+        let (all_label, img_label, pdf_label, txt_label) = supported_file_filter_labels(is_es);
+        let mut builder = app
+            .dialog()
+            .file()
+            .set_title(title)
+            .add_filter(
+                all_label,
+                &[
+                    "png", "jpg", "jpeg", "webp", "pdf", "md", "txt", "rs", "py", "ts", "js",
+                    "json", "toml", "sql", "yaml", "yml", "html", "css", "svelte",
+                ],
+            )
+            .add_filter(img_label, &["png", "jpg", "jpeg", "webp"])
+            .add_filter(pdf_label, &["pdf"])
+            .add_filter(
+                txt_label,
+                &[
+                    "md", "txt", "rs", "py", "ts", "js", "json", "toml", "sql", "yaml", "yml",
+                    "html", "css", "svelte",
+                ],
+            );
+        if let Some(win) = app.get_webview_window("spotlight") {
+            builder = builder.set_parent(&win);
+        }
+        if let Ok(pics) = app.path().picture_dir()
+            && pics.is_dir()
+        {
+            builder = builder.set_directory(pics);
+        } else if let Ok(docs) = app.path().document_dir()
+            && docs.is_dir()
+        {
+            builder = builder.set_directory(docs);
+        }
+        let Some(picked) = builder.blocking_pick_files() else {
+            return Ok(None);
+        };
+        let paths: Vec<String> = picked
+            .into_iter()
+            .filter_map(|fp| fp.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let (result, dirs) = {
+            let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            transfer_paths_to_collection_core(&db, collection_id, &paths, now_ms())?
+        };
+        for dir in dirs {
+            let _ = register_watched_folder_sync(&app, &st, &dir.to_string_lossy());
+        }
+        if result.files_queued > 0 {
+            spawn_background_drain(app.clone(), Arc::clone(&st));
+        }
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(collection_id),
+        })
+        .emit(&app);
+        Ok(Some(result))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn export_collection_to_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    lang: Option<String>,
+) -> Result<Option<ExportCollectionResult>, String> {
+    let st = Arc::clone(state.inner());
+    let is_es = lang
+        .as_deref()
+        .is_some_and(|l| l.eq_ignore_ascii_case("es"));
+    run_blocking(move || {
+        let title = if is_es {
+            "Elige la carpeta destino para copiar los archivos (los originales no se mueven)"
+        } else {
+            "Choose a destination folder to copy files into (originals stay untouched)"
+        };
+        let mut builder = app.dialog().file().set_title(title);
+        if let Some(win) = app.get_webview_window("spotlight") {
+            builder = builder.set_parent(&win);
+        }
+        if let Ok(docs) = app.path().document_dir()
+            && docs.is_dir()
+        {
+            builder = builder.set_directory(docs);
+        }
+        let Some(picked) = builder.blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let dest = picked
+            .into_path()
+            .map_err(|e| format!("could not resolve destination folder: {e}"))?;
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let res = export_collection_to_dir_sync(&db, collection_id, &dest)?;
+        Ok(Some(res))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn merge_collections(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    source_id: i64,
+    target_id: i64,
+    keep_source: bool,
+) -> Result<MergeCollectionsResult, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let res = db
+            .merge_collections(source_id, target_id, keep_source, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: Some(target_id),
+        })
+        .emit(&app);
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn merge_boards(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    source_board_id: i64,
+    target_board_id: i64,
+    keep_source: bool,
+) -> Result<MergeBoardsResult, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let res = db
+            .merge_boards(source_board_id, target_board_id, keep_source, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = BoardUpdatedEvent(BoardUpdatedPayload {
+            board_id: target_board_id,
+        })
+        .emit(&app);
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_collection_in_board(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+) -> Result<BoardSummary, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let (board, _added) = {
+            let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            db.open_or_create_board_for_collection(collection_id, now_ms())
+                .map_err(|e| e.to_string())?
+        };
+        let _ = BoardUpdatedEvent(BoardUpdatedPayload { board_id: board.id }).emit(&app);
+        crate::show_canvas_blocking(&app, Some(board.id))?;
+        Ok(board)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn populate_board_from_collection(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    board_id: i64,
+    collection_id: i64,
+    limit: u32,
+) -> Result<u64, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let added = db
+            .populate_board_from_collection(
+                board_id,
+                collection_id,
+                (limit as usize).clamp(1, 5000),
+                now_ms(),
+            )
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = BoardUpdatedEvent(BoardUpdatedPayload { board_id }).emit(&app);
+        Ok(added as u64)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pin_units_to_board(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    unit_ids: Vec<i64>,
+    board_id: Option<i64>,
+) -> Result<u64, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        if unit_ids.is_empty() {
+            return Ok(0);
+        }
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let target_id = match board_id {
+            Some(id) => id,
+            None => {
+                db.ensure_default_board(now_ms())
+                    .map_err(|e| e.to_string())?
+                    .id
+            }
+        };
+        let ts = now_ms();
+        let mut pinned = 0u64;
+        for uid in unit_ids {
+            if db.pin_unit_to_board(target_id, uid, ts).is_ok() {
+                pinned += 1;
+            }
+        }
+        drop(db);
+        if pinned > 0 {
+            let _ = BoardUpdatedEvent(BoardUpdatedPayload {
+                board_id: target_id,
+            })
+            .emit(&app);
+        }
+        Ok(pinned)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_saved_searches(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<SavedSearch>, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.list_saved_searches().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_saved_search(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    query: String,
+    filter: SearchFilter,
+) -> Result<SavedSearch, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let saved = db
+            .create_saved_search(&name, &query, &filter, now_ms())
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: saved.collection_id,
+        })
+        .emit(&app);
+        Ok(saved)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_saved_search(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    saved_search_id: i64,
+) -> Result<(), String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.delete_saved_search(saved_search_id)
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        let _ = CollectionsUpdatedEvent(CollectionsUpdatedPayload {
+            collection_id: None,
+        })
+        .emit(&app);
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_db::CommitUnitInput;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Result<Self, std::io::Error> {
+            let dir = std::env::temp_dir().join(format!(
+                "fovea_tauri_test_{label}_{}_{}",
+                std::process::id(),
+                now_nanos()
+            ));
+            fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn transfer_in_place_creates_zero_disk_copies_and_links_immediately()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("transfer")?;
+        let data_dir = tmp.path().join("data");
+        let src_dir = tmp.path().join("user_files");
+        fs::create_dir_all(&src_dir)?;
+        let note_path = src_dir.join("notes.md");
+        let img_path = src_dir.join("shot.png");
+        fs::write(&note_path, "Zero-Lock-In original note")?;
+        fs::write(&img_path, b"\x89PNG\r\n\x1a\nfake")?;
+
+        let db = MemexDb::open(&data_dir)?;
+        let col = db.create_collection("Project A", CollectionColor::Emerald, 100)?;
+        let paths = vec![
+            note_path.to_string_lossy().to_string(),
+            img_path.to_string_lossy().to_string(),
+        ];
+
+        let (res, dirs) = transfer_paths_to_collection_core(&db, col.id, &paths, 101)?;
+        assert_eq!(res.assigned_count, 2);
+        assert_eq!(res.files_queued, 2);
+        assert!(dirs.is_empty());
+
+        // Zero copies created on disk in either user_files or data_dir!
+        let src_entries: Vec<_> = fs::read_dir(&src_dir)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(src_entries.len(), 2);
+        assert!(note_path.is_file());
+        assert!(img_path.is_file());
+        assert_eq!(
+            fs::read_to_string(&note_path)?,
+            "Zero-Lock-In original note"
+        );
+        let data_files: Vec<_> = fs::read_dir(&data_dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            !data_files
+                .iter()
+                .any(|n| n == "notes.md" || n == "shot.png")
+        );
+
+        // Links exist immediately before background worker finishes.
+        let updated = db.get_collection(col.id)?.unwrap();
+        assert_eq!(updated.asset_count, 2);
+
+        // Deleting folder leaves user files and catalog intact.
+        db.delete_collection(col.id)?;
+        assert!(note_path.is_file());
+        assert!(img_path.is_file());
+        assert_eq!(db.stats_counts()?.0, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn export_collection_to_dir_copies_safely_with_collision_renaming()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("export")?;
+        let data_dir = tmp.path().join("data");
+        let dir_a = tmp.path().join("dir_a");
+        let dir_b = tmp.path().join("dir_b");
+        let export_dir = tmp.path().join("export_out");
+        fs::create_dir_all(&dir_a)?;
+        fs::create_dir_all(&dir_b)?;
+        let file_a = dir_a.join("doc.md");
+        let file_b = dir_b.join("doc.md");
+        fs::write(&file_a, "content A")?;
+        fs::write(&file_b, "content B")?;
+
+        let db = MemexDb::open(&data_dir)?;
+        let col = db.create_collection("Bundle", CollectionColor::Cobalt, 100)?;
+        let (_, _) = transfer_paths_to_collection_core(
+            &db,
+            col.id,
+            &[
+                file_a.to_string_lossy().to_string(),
+                file_b.to_string_lossy().to_string(),
+            ],
+            101,
+        )?;
+        // Ensure assets have units too (not strictly required for export, mirrors real DB).
+        for root in db.list_roots_with_counts()? {
+            if let Some(asset) = db.get_asset_by_rel_path(root.id, "doc.md")? {
+                let _ = db.commit_indexed_units(
+                    asset.id,
+                    None,
+                    None,
+                    None,
+                    None,
+                    core_db::store::DEFAULT_SPACE_ID,
+                    &[CommitUnitInput {
+                        unit_index: 0,
+                        extracted_text: "doc".into(),
+                        thumb_key: None,
+                        vec_int8: None,
+                    }],
+                )?;
+            }
+        }
+
+        let res = export_collection_to_dir_sync(&db, col.id, &export_dir)?;
+        assert_eq!(res.copied_count, 2);
+        assert_eq!(res.skipped_missing, 0);
+        assert_eq!(res.renamed_collisions, 1);
+        assert_eq!(fs::read_to_string(export_dir.join("doc.md"))?, "content A");
+        assert_eq!(
+            fs::read_to_string(export_dir.join("doc (2).md"))?,
+            "content B"
+        );
+        // Originals untouched in place.
+        assert_eq!(fs::read_to_string(&file_a)?, "content A");
+        assert_eq!(fs::read_to_string(&file_b)?, "content B");
+        Ok(())
+    }
 }

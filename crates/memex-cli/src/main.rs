@@ -12,9 +12,9 @@ use core_inference::{
     preprocess_siglip_image, quantize_i8, read_process_memory_mb, resolve_ocr_models,
 };
 use memex_types::{
-    AssetKind, BenchmarkReport, CosineFidelityStats, EMBEDDING_DIM, Gate1Decision, Gate2Report,
-    LatencyStatsMs, MemorySnapshotMb, ModelManifest, ModelManifestArtifact, OcrMetrics,
-    OcrProbeSummary, RetrievalMetrics, SearchFilter,
+    AssetKind, BenchmarkReport, CollectionColor, CosineFidelityStats, EMBEDDING_DIM, Gate1Decision,
+    Gate2Report, LatencyStatsMs, MemorySnapshotMb, ModelManifest, ModelManifestArtifact,
+    OcrMetrics, OcrProbeSummary, RetrievalMetrics, SearchFilter,
 };
 use pdfium_render::prelude::Pdfium;
 use serde::{Deserialize, Serialize};
@@ -1511,9 +1511,83 @@ fn run_gate2_bench(
     );
     let hybrid_latency_ms = latency_stats(&query_lats);
     println!(
-        "[GATE2] Hybrid search (100k = {base_count} mmap + {delta_count} delta): mean={:.2} ms  p50={:.2} ms  p95={:.2} ms",
+        "[GATE2] Hybrid query (50 EN/ES): mean={:.2} ms  p50={:.2} ms  p95={:.2} ms",
         hybrid_latency_ms.mean_ms, hybrid_latency_ms.p50_ms, hybrid_latency_ms.p95_ms
     );
+
+    // Phase 4: collection_id-filtered hybrid search (100k) + merge_collections (1,200 -> 800, 400 dup).
+    let (collection_hybrid_latency_ms, collection_merge_1k_ms) = if vector_count >= 2_000 {
+        let now = now_ms();
+        // Warm cached SQLite statements for steady-state merge measurement.
+        let ws = db.create_collection("_warm_s", CollectionColor::Emerald, now)?;
+        let wt = db.create_collection("_warm_t", CollectionColor::Cobalt, now)?;
+        db.assign_assets_to_collection(ws.id, &[1], now)?;
+        let _ = db.merge_collections(ws.id, wt.id, false, now)?;
+        db.delete_collection(wt.id)?;
+
+        let src_col = db.create_collection("Gate2 Source", CollectionColor::Ochre, now)?;
+        let dst_col = db.create_collection("Gate2 Target", CollectionColor::Emerald, now)?;
+        let src_ids: Vec<i64> = (1..=1_200i64).collect();
+        let dst_ids: Vec<i64> = (801..=1_600i64).collect();
+        db.assign_assets_to_collection(src_col.id, &src_ids, now)?;
+        db.assign_assets_to_collection(dst_col.id, &dst_ids, now)?;
+
+        let t_merge = Instant::now();
+        let merge_res = db.merge_collections(src_col.id, dst_col.id, false, now + 1)?;
+        let merge_ms = t_merge.elapsed().as_secs_f64() * 1000.0;
+        anyhow::ensure!(
+            merge_res.merged_count == 800
+                && merge_res.duplicate_count == 400
+                && merge_res.total_after == 1_600,
+            "unexpected merge_collections counts: {merge_res:?}"
+        );
+        println!(
+            "[GATE2] merge_collections (1,200 -> 800, 400 dup): {merge_ms:.3} ms (target < 1.0 ms)"
+        );
+
+        let col_filter = SearchFilter {
+            root_id: None,
+            kind: None,
+            collection_id: Some(dst_col.id),
+        };
+        for i in 0..5 {
+            let qv = if !real_vecs.is_empty() {
+                real_vecs[(i * 1973) % real_vecs.len()]
+            } else {
+                synthetic_clustered_i8(i, &anchors)
+            };
+            let _ = db.search_hybrid(queries[i % queries.len()], Some(&qv), &col_filter, 20)?;
+        }
+        let mut col_lats = Vec::with_capacity(50);
+        for i in 0..50 {
+            let qv = if !real_vecs.is_empty() {
+                real_vecs[(i * 1973) % real_vecs.len()]
+            } else {
+                synthetic_clustered_i8(i * 13, &anchors)
+            };
+            let t0 = Instant::now();
+            let hits = db.search_hybrid(queries[i % queries.len()], Some(&qv), &col_filter, 20)?;
+            col_lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+            anyhow::ensure!(
+                !hits.is_empty(),
+                "collection-filtered hybrid search returned empty results"
+            );
+        }
+        let col_stats = latency_stats(&col_lats);
+        println!(
+            "[GATE2] Hybrid search filtered by collection_id (100k, 1,600 in folder): mean={:.2} ms  p50={:.2} ms  p95={:.2} ms",
+            col_stats.mean_ms, col_stats.p50_ms, col_stats.p95_ms
+        );
+        anyhow::ensure!(
+            col_stats.mean_ms < 35.0 && col_stats.p95_ms < 35.0,
+            "collection_id filtered search exceeded 35 ms budget: mean={:.2} p95={:.2}",
+            col_stats.mean_ms,
+            col_stats.p95_ms
+        );
+        (Some(col_stats), Some(merge_ms))
+    } else {
+        (None, None)
+    };
 
     // Delete main.usearch and verify full rebuild from SQLite BLOBs.
     let main_idx = db.data_dir().join("main.usearch");
@@ -1682,6 +1756,8 @@ fn run_gate2_bench(
         worker_peak_private_mb,
         cli_idle_private_mb: idle.private_mb,
         cli_idle_working_set_mb: idle.working_set_mb,
+        collection_hybrid_latency_ms,
+        collection_merge_1k_ms,
     };
 
     if let Some(parent) = json_out.parent() {

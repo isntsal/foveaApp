@@ -40,6 +40,10 @@
   --mark-bg: rgba(24, 94, 75, 0.16);
   --on-accent: #ffffff;
   --error: #b42318;
+  --lacquer-emerald: #185e4b;
+  --lacquer-cobalt: #234e68;
+  --lacquer-ochre: #9a6b1f;
+  --lacquer-carmine: #9e3329;
   --shadow-card: 0 1px 3px rgba(18, 22, 25, 0.08), 0 4px 12px rgba(18, 22, 25, 0.05);
   --shadow-elevated: 0 10px 26px rgba(18, 22, 25, 0.14), 0 2px 6px rgba(18, 22, 25, 0.08);
   --backdrop: rgba(18, 22, 25, 0.56);
@@ -68,6 +72,10 @@
   --mark-bg: rgba(27, 94, 73, 0.16);
   --on-accent: #faf8f3;
   --error: #9e3329;
+  --lacquer-emerald: #1b5e49;
+  --lacquer-cobalt: #234e68;
+  --lacquer-ochre: #96661a;
+  --lacquer-carmine: #9e3329;
   --shadow-card: 0 1px 3px rgba(23, 24, 22, 0.08), 0 4px 12px rgba(23, 24, 22, 0.05);
   --shadow-elevated: 0 10px 26px rgba(23, 24, 22, 0.14), 0 2px 6px rgba(23, 24, 22, 0.08);
   --backdrop: rgba(23, 24, 22, 0.62);
@@ -90,6 +98,10 @@
   --mark-bg: rgba(69, 179, 143, 0.24);
   --on-accent: #0b1210;
   --error: #f0756c;
+  --lacquer-emerald: #45b38f;
+  --lacquer-cobalt: #5c9ec4;
+  --lacquer-ochre: #d6a249;
+  --lacquer-carmine: #e06c62;
   --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.36), 0 6px 16px rgba(0, 0, 0, 0.24);
   --shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.56), 0 3px 10px rgba(0, 0, 0, 0.36);
   --backdrop: rgba(6, 8, 8, 0.72);
