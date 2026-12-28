@@ -252,7 +252,8 @@ impl OcrEngine {
         // Ensure the shared single ort::Environment exists before building OAROCR sessions.
         let _ = shared_ort_env()?;
 
-        let eps = if use_directml {
+        let effective_dml = use_directml && !crate::env::is_force_cpu();
+        let eps = if effective_dml {
             vec![
                 #[cfg(target_os = "windows")]
                 OrtExecutionProvider::DirectML { device_id: Some(0) },

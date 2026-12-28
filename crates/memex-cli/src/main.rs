@@ -90,7 +90,36 @@ enum Commands {
         threads: usize,
         #[arg(long, default_value_t = 0)]
         limit: usize,
+        #[arg(long, default_value = "all")]
+        variant: String,
         #[arg(long, default_value_os_t = default_dev_path("ocr_duel_report.json"))]
+        json_out: PathBuf,
+    },
+    /// Evaluate multiple SigLIP 2 text encoders against a frozen vision encoder on golden_semantic_v2
+    EvalSemantic {
+        #[arg(long, default_value_os_t = default_dev_path("golden_semantic_v2"))]
+        corpus_dir: PathBuf,
+        #[arg(long, default_value_os_t = default_dev_path("models/vision_model_fp16.onnx"))]
+        vision_model: PathBuf,
+        #[arg(long, default_value_os_t = default_dev_path("bin/pdfium.dll"))]
+        pdfium_dll: PathBuf,
+        /// Repeatable LABEL=TEXT_ONNX=TOKENIZER_JSON specification
+        #[arg(long = "spec", required = true)]
+        specs: Vec<String>,
+        #[arg(long, default_value_os_t = default_dev_path("semantic_eval_v2.json"))]
+        json_out: PathBuf,
+    },
+    /// Run automated E2E CPU fallback verification (requires FOVEA_FORCE_CPU=1)
+    CpuFallbackE2e {
+        #[arg(long, default_value_os_t = default_dev_path("models"))]
+        models_dir: PathBuf,
+        #[arg(long, default_value_os_t = default_dev_path("golden_corpus_v2"))]
+        corpus_dir: PathBuf,
+        #[arg(long, default_value_os_t = default_dev_path("bin/pdfium.dll"))]
+        pdfium_dll: PathBuf,
+        #[arg(long)]
+        worker_exe: Option<PathBuf>,
+        #[arg(long, default_value_os_t = default_dev_path("cpu_fallback_e2e_report.json"))]
         json_out: PathBuf,
     },
     /// Run Gate 2 stress benchmark (100k vectors, rebuild, rename/move, crash, PDF, idle RAM)
@@ -184,6 +213,12 @@ struct CorpusQuery {
     query: String,
     lang: String,
     relevant_categories: Vec<String>,
+    #[serde(default)]
+    is_short: Option<bool>,
+    #[serde(default)]
+    is_unaccented_es: Option<bool>,
+    #[serde(default)]
+    is_bilingual_jargon: Option<bool>,
 }
 
 fn percentile_f64(sorted: &[f64], p: f64) -> f64 {
@@ -1090,6 +1125,7 @@ fn run_ocr_duel(
     device: &str,
     threads: usize,
     limit: usize,
+    variant_arg: &str,
     json_out: &Path,
 ) -> Result<()> {
     let manifest: CorpusManifest =
@@ -1102,6 +1138,15 @@ fn run_ocr_duel(
     if limit > 0 && candidates.len() > limit {
         candidates.truncate(limit);
     }
+
+    let only_variant = if variant_arg.trim().eq_ignore_ascii_case("all") {
+        None
+    } else {
+        Some(
+            OcrVariant::from_str_opt(variant_arg)
+                .ok_or_else(|| anyhow::anyhow!("invalid --variant '{variant_arg}'"))?,
+        )
+    };
 
     let needs_pdfium = candidates
         .iter()
@@ -1117,7 +1162,9 @@ fn run_ocr_duel(
     let mut results = Vec::new();
     for &use_dml in &modes {
         let tag = if use_dml { "dml" } else { "cpu" };
-        if resolve_ocr_models(v5_dir, Some(OcrVariant::V5Mobile)).is_some() {
+        if (only_variant.is_none() || only_variant == Some(OcrVariant::V5Mobile))
+            && resolve_ocr_models(v5_dir, Some(OcrVariant::V5Mobile)).is_some()
+        {
             results.push(eval_single_ocr_config(
                 &format!("v5_mobile_legacy_{tag}"),
                 v5_dir,
@@ -1146,7 +1193,9 @@ fn run_ocr_duel(
             OcrVariant::V6Small,
             OcrVariant::V6Medium,
         ] {
-            if resolve_ocr_models(v6_dir, Some(variant)).is_some() {
+            if (only_variant.is_none() || only_variant == Some(variant))
+                && resolve_ocr_models(v6_dir, Some(variant)).is_some()
+            {
                 results.push(eval_single_ocr_config(
                     &format!("{}_tiled_{tag}", variant.as_str().replace('-', "_")),
                     v6_dir,
@@ -1161,6 +1210,11 @@ fn run_ocr_duel(
             }
         }
     }
+
+    anyhow::ensure!(
+        !results.is_empty(),
+        "no matching OCR variant found for --variant '{variant_arg}'"
+    );
 
     if let Some(parent) = json_out.parent() {
         fs::create_dir_all(parent)?;
@@ -2151,6 +2205,615 @@ fn run_build_manifest(
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+struct QueryEvalRow {
+    index: usize,
+    query: String,
+    lang: String,
+    is_short: bool,
+    is_unaccented_es: bool,
+    is_bilingual_jargon: bool,
+    relevant_categories: Vec<String>,
+    rank: Option<usize>,
+    top1_file: String,
+    top1_category: String,
+    top1_score: f32,
+    cosine_vs_ref: Option<f32>,
+}
+
+fn parse_semantic_spec(raw: &str) -> Result<(String, PathBuf, PathBuf)> {
+    let mut parts = raw.splitn(3, '=');
+    let label = parts
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .context("spec missing LABEL")?;
+    let model = parts
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .context("spec missing TEXT_ONNX")?;
+    let tok = parts
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .context("spec missing TOKENIZER_JSON")?;
+    Ok((
+        label.trim().to_string(),
+        PathBuf::from(model.trim()),
+        PathBuf::from(tok.trim()),
+    ))
+}
+
+fn evaluate_semantic_subset<F>(
+    queries: &[CorpusQuery],
+    query_vecs: &[[f32; EMBEDDING_DIM]],
+    assets: &[CorpusAsset],
+    doc_vecs: &[[f32; EMBEDDING_DIM]],
+    predicate: F,
+) -> RetrievalMetrics
+where
+    F: Fn(&CorpusQuery) -> bool,
+{
+    let mut q_count = 0usize;
+    let mut r1 = 0usize;
+    let mut r5 = 0usize;
+    let mut rr_sum = 0.0f64;
+
+    for (q, qv) in queries.iter().zip(query_vecs.iter()) {
+        if !predicate(q) {
+            continue;
+        }
+        let mut scores: Vec<(usize, f32)> = doc_vecs
+            .iter()
+            .enumerate()
+            .map(|(i, dv)| (i, cosine_similarity(qv, dv)))
+            .collect();
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut first_rel_rank: Option<usize> = None;
+        for (rank_idx, (doc_idx, _)) in scores.iter().enumerate() {
+            if q.relevant_categories.contains(&assets[*doc_idx].category) {
+                first_rel_rank = Some(rank_idx + 1);
+                break;
+            }
+        }
+        if let Some(rank) = first_rel_rank {
+            if rank == 1 {
+                r1 += 1;
+            }
+            if rank <= 5 {
+                r5 += 1;
+            }
+            rr_sum += 1.0 / rank as f64;
+        }
+        q_count += 1;
+    }
+
+    if q_count == 0 {
+        return RetrievalMetrics {
+            query_count: 0,
+            recall_at_1: 0.0,
+            recall_at_5: 0.0,
+            mrr: 0.0,
+        };
+    }
+
+    RetrievalMetrics {
+        query_count: q_count,
+        recall_at_1: r1 as f32 / q_count as f32,
+        recall_at_5: r5 as f32 / q_count as f32,
+        mrr: (rr_sum / q_count as f64) as f32,
+    }
+}
+
+fn has_spanish_diacritic(s: &str) -> bool {
+    s.chars().any(|c| "áéíóúüñÁÉÍÓÚÜÑ¡¿".contains(c))
+}
+
+fn run_eval_semantic(
+    corpus_dir: &Path,
+    vision_model: &Path,
+    pdfium_dll: &Path,
+    specs: &[String],
+    json_out: &Path,
+) -> Result<()> {
+    let manifest: CorpusManifest =
+        serde_json::from_str(&fs::read_to_string(corpus_dir.join("manifest.json"))?)?;
+    anyhow::ensure!(!manifest.assets.is_empty(), "empty semantic corpus");
+    anyhow::ensure!(!manifest.queries.is_empty(), "empty semantic queries");
+
+    let parsed_specs: Vec<(String, PathBuf, PathBuf)> = specs
+        .iter()
+        .map(|s| parse_semantic_spec(s))
+        .collect::<Result<Vec<_>>>()?;
+
+    let needs_pdfium = manifest
+        .assets
+        .iter()
+        .any(|a| a.filename.to_ascii_lowercase().ends_with(".pdf"));
+    let pdfium = if needs_pdfium {
+        let bindings = Pdfium::bind_to_library(pdfium_dll)
+            .with_context(|| format!("failed to bind PDFium at {}", pdfium_dll.display()))?;
+        Some(Pdfium::new(bindings))
+    } else {
+        None
+    };
+
+    println!(
+        "[EVAL-SEM] Encoding {} assets with frozen vision encoder {}",
+        manifest.assets.len(),
+        vision_model.display()
+    );
+    let mut vis = SiglipVisionEncoder::load(vision_model)?;
+    let mut img_vecs = Vec::with_capacity(manifest.assets.len());
+    let mut vis_lats = Vec::with_capacity(manifest.assets.len());
+    for (idx, a) in manifest.assets.iter().enumerate() {
+        let full = corpus_dir.join(&a.filename);
+        let is_pdf = a.filename.to_ascii_lowercase().ends_with(".pdf");
+        let img = if is_pdf {
+            use pdfium_render::prelude::PdfRenderConfig;
+            let pdf = pdfium.as_ref().context("PDFium missing for PDF asset")?;
+            let file = core_indexer::open_shared_readonly_with_retry(&full)?;
+            let doc = pdf
+                .load_pdf_from_reader(file, None)
+                .map_err(|e| anyhow::anyhow!("PDF load failed for {}: {e}", full.display()))?;
+            let page = doc
+                .pages()
+                .get(0)
+                .map_err(|e| anyhow::anyhow!("PDF page 0 failed for {}: {e}", full.display()))?;
+            let cfg = PdfRenderConfig::new()
+                .set_target_width(640)
+                .set_maximum_height(1200);
+            let bmp = page
+                .render_with_config(&cfg)
+                .map_err(|e| anyhow::anyhow!("PDF render failed for {}: {e}", full.display()))?;
+            bmp.as_image().map_err(|e| {
+                anyhow::anyhow!("PDF image convert failed for {}: {e}", full.display())
+            })?
+        } else {
+            image::open(&full).with_context(|| format!("failed to open {}", full.display()))?
+        };
+        if idx == 0 {
+            let _ = vis.encode_image(&img)?;
+        }
+        let t0 = Instant::now();
+        let vec = vis.encode_image(&img)?;
+        vis_lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+        img_vecs.push(vec);
+    }
+    drop(vis);
+    compact_process_heaps();
+
+    let mut ref_qvecs: Option<Vec<[f32; EMBEDDING_DIM]>> = None;
+    let mut ref_label = String::new();
+    let mut model_reports = Vec::new();
+
+    for (label, text_p, tok_p) in &parsed_specs {
+        anyhow::ensure!(text_p.is_file(), "missing text model: {}", text_p.display());
+        anyhow::ensure!(tok_p.is_file(), "missing tokenizer: {}", tok_p.display());
+        let model_bytes = fs::metadata(text_p)?.len() + fs::metadata(tok_p)?.len();
+        let mut tenc = SiglipTextEncoder::load(text_p, tok_p, 4)?;
+        let meta = tenc.meta();
+        let load_private_mb = read_process_memory_mb().private_mb;
+
+        for q in manifest.queries.iter().take(3) {
+            let _ = tenc.encode(&q.query)?;
+        }
+        let mut lats = Vec::with_capacity(manifest.queries.len());
+        let mut qvecs = Vec::with_capacity(manifest.queries.len());
+        for q in &manifest.queries {
+            let t0 = Instant::now();
+            let v = tenc.encode(&q.query)?;
+            lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+            qvecs.push(v);
+        }
+        drop(tenc);
+        compact_process_heaps();
+
+        if ref_qvecs.is_none() {
+            ref_qvecs = Some(qvecs.clone());
+            ref_label = label.clone();
+        }
+        let ref_slice = ref_qvecs.as_ref().unwrap();
+        let cos_vs_ref_samples: Vec<f32> = qvecs
+            .iter()
+            .zip(ref_slice.iter())
+            .map(|(a, b)| cosine_similarity(a, b))
+            .collect();
+        let es_cos_samples: Vec<f32> = manifest
+            .queries
+            .iter()
+            .zip(qvecs.iter().zip(ref_slice.iter()))
+            .filter(|(q, _)| q.lang == "es")
+            .map(|(_, (a, b))| cosine_similarity(a, b))
+            .collect();
+
+        let is_short_q = |q: &CorpusQuery| {
+            q.is_short
+                .unwrap_or_else(|| q.query.split_whitespace().count() <= 3)
+        };
+        let is_unacc_es = |q: &CorpusQuery| {
+            q.lang == "es"
+                && q.is_unaccented_es
+                    .unwrap_or_else(|| !has_spanish_diacritic(&q.query))
+        };
+        let is_acc_es = |q: &CorpusQuery| q.lang == "es" && !is_unacc_es(q);
+        let is_jargon = |q: &CorpusQuery| q.is_bilingual_jargon.unwrap_or(false);
+
+        let m_all = evaluate_semantic_subset(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            |_| true,
+        );
+        let m_en = evaluate_semantic_subset(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            |q| q.lang == "en",
+        );
+        let m_es = evaluate_semantic_subset(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            |q| q.lang == "es",
+        );
+        let m_es_acc = evaluate_semantic_subset(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            is_acc_es,
+        );
+        let m_es_unacc = evaluate_semantic_subset(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            is_unacc_es,
+        );
+        let m_short = evaluate_semantic_subset(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            is_short_q,
+        );
+        let m_jargon = evaluate_semantic_subset(
+            &manifest.queries,
+            &qvecs,
+            &manifest.assets,
+            &img_vecs,
+            is_jargon,
+        );
+
+        let mut per_query = Vec::with_capacity(manifest.queries.len());
+        for (i, (q, qv)) in manifest.queries.iter().zip(qvecs.iter()).enumerate() {
+            let mut scores: Vec<(usize, f32)> = img_vecs
+                .iter()
+                .enumerate()
+                .map(|(di, dv)| (di, cosine_similarity(qv, dv)))
+                .collect();
+            scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let first_rel_rank = scores
+                .iter()
+                .position(|(di, _)| {
+                    q.relevant_categories
+                        .contains(&manifest.assets[*di].category)
+                })
+                .map(|p| p + 1);
+            let (top1_idx, top1_score) = scores[0];
+            per_query.push(QueryEvalRow {
+                index: i,
+                query: q.query.clone(),
+                lang: q.lang.clone(),
+                is_short: is_short_q(q),
+                is_unaccented_es: is_unacc_es(q),
+                is_bilingual_jargon: is_jargon(q),
+                relevant_categories: q.relevant_categories.clone(),
+                rank: first_rel_rank,
+                top1_file: manifest.assets[top1_idx].filename.clone(),
+                top1_category: manifest.assets[top1_idx].category.clone(),
+                top1_score,
+                cosine_vs_ref: Some(cos_vs_ref_samples[i]),
+            });
+        }
+
+        let ls = latency_stats(&lats);
+        let cos_all = cosine_stats(&cos_vs_ref_samples);
+        let cos_es = cosine_stats(&es_cos_samples);
+        println!(
+            "[EVAL-SEM {:<22}] size={:6.1}MiB | txt p50={:5.1}ms p95={:5.1}ms | ALL R@1={:5.1}% R@5={:5.1}% MRR={:.3} | EN R@1={:5.1}% | ES R@1={:5.1}% (acc={:5.1}%, no-acc={:5.1}%) | short={:5.1}% | cos_ref={:.4} (ES={:.4})",
+            label,
+            model_bytes as f64 / 1_048_576.0,
+            ls.p50_ms,
+            ls.p95_ms,
+            m_all.recall_at_1 * 100.0,
+            m_all.recall_at_5 * 100.0,
+            m_all.mrr,
+            m_en.recall_at_1 * 100.0,
+            m_es.recall_at_1 * 100.0,
+            m_es_acc.recall_at_1 * 100.0,
+            m_es_unacc.recall_at_1 * 100.0,
+            m_short.recall_at_1 * 100.0,
+            cos_all.mean,
+            cos_es.mean
+        );
+
+        model_reports.push(serde_json::json!({
+            "label": label,
+            "text_model": text_p.to_string_lossy(),
+            "tokenizer": tok_p.to_string_lossy(),
+            "model_and_tok_mib": (model_bytes as f64 / 1_048_576.0 * 100.0).round() / 100.0,
+            "meta": meta,
+            "load_private_mb": load_private_mb,
+            "text_latency_ms": ls,
+            "cosine_vs_ref_all": cos_all,
+            "cosine_vs_ref_es": cos_es,
+            "all": m_all,
+            "en": m_en,
+            "es": m_es,
+            "es_accented": m_es_acc,
+            "es_unaccented": m_es_unacc,
+            "short_1_3_words": m_short,
+            "bilingual_jargon": m_jargon,
+            "per_query": per_query,
+        }));
+    }
+
+    let payload = serde_json::json!({
+        "corpus_dir": corpus_dir.to_string_lossy(),
+        "vision_model": vision_model.to_string_lossy(),
+        "asset_count": manifest.assets.len(),
+        "query_count": manifest.queries.len(),
+        "reference_label": ref_label,
+        "vision_latency_ms": latency_stats(&vis_lats),
+        "models": model_reports,
+    });
+    if let Some(parent) = json_out.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(json_out, serde_json::to_string_pretty(&payload)?)?;
+    println!("[SAVED] {}", json_out.display());
+    Ok(())
+}
+
+fn run_cpu_fallback_e2e(
+    models_dir: &Path,
+    corpus_dir: &Path,
+    pdfium_dll: &Path,
+    worker_exe_opt: Option<PathBuf>,
+    json_out: &Path,
+) -> Result<()> {
+    anyhow::ensure!(
+        core_inference::is_force_cpu(),
+        "cpu-fallback-e2e must be run with FOVEA_FORCE_CPU=1"
+    );
+    anyhow::ensure!(
+        !is_directml_available(),
+        "DirectML must report unavailable when FOVEA_FORCE_CPU=1 is active"
+    );
+
+    let worker_exe = worker_exe_opt.unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("memex-worker.exe")))
+            .unwrap_or_else(|| PathBuf::from("memex-worker.exe"))
+    });
+    anyhow::ensure!(
+        worker_exe.is_file(),
+        "missing worker binary: {}",
+        worker_exe.display()
+    );
+    anyhow::ensure!(
+        pdfium_dll.is_file(),
+        "missing pdfium.dll: {}",
+        pdfium_dll.display()
+    );
+
+    let tmp = tempfile::tempdir()?;
+    let watch_dir = tmp.path().join("Carpeta de Prueba Año 2026 — Señalización");
+    let db_dir = tmp.path().join("db_cpu_fallback");
+    let cache_dir = tmp.path().join("cache_cpu_fallback");
+    fs::create_dir_all(&watch_dir)?;
+
+    let img_src = corpus_dir.join("local_real").join("local_01.png");
+    anyhow::ensure!(
+        img_src.is_file(),
+        "missing test image: {}",
+        img_src.display()
+    );
+
+    // Prefer a Spanish scanned PDF from pdfs_scanned_es/, fallback to pdfs/scanned_diagram_lowtext.pdf.
+    let scanned_es_dir = corpus_dir.join("pdfs_scanned_es");
+    let pdf_src = fs::read_dir(&scanned_es_dir)
+        .ok()
+        .and_then(|it| {
+            let mut paths: Vec<PathBuf> = it
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                })
+                .collect();
+            paths.sort();
+            paths.into_iter().next()
+        })
+        .unwrap_or_else(|| corpus_dir.join("pdfs").join("scanned_diagram_lowtext.pdf"));
+    anyhow::ensure!(
+        pdf_src.is_file(),
+        "missing scanned PDF: {}",
+        pdf_src.display()
+    );
+
+    let img_name = "Captura código oscuro — diseño año 2026.png";
+    let pdf_name = "Especificación técnica — señalización año 2026.pdf";
+    let note_name = "Notas búsqueda rápida — ñandú.md";
+
+    let img_dst = watch_dir.join(img_name);
+    let pdf_dst = watch_dir.join(pdf_name);
+    let note_dst = watch_dir.join(note_name);
+    fs::copy(&img_src, &img_dst)?;
+    fs::copy(&pdf_src, &pdf_dst)?;
+    fs::write(
+        &note_dst,
+        "Diseño local-first con búsqueda híbrida en español, tildes áéíóú y letra ñandú.\nFallback CPU AVX2 verificado sin DirectML.\n",
+    )?;
+
+    let before_hashes = [
+        (img_name, read_file_identity_with_retry(&img_dst)?),
+        (pdf_name, read_file_identity_with_retry(&pdf_dst)?),
+        (note_name, read_file_identity_with_retry(&note_dst)?),
+    ];
+
+    let mut worker = WorkerClient::new(WorkerConfig {
+        worker_exe: worker_exe.clone(),
+        models_dir: models_dir.to_path_buf(),
+        pdfium_dll: pdfium_dll.to_path_buf(),
+        idle_timeout_secs: 60,
+        ocr_device: OcrDevice::Cpu,
+        text_model: None,
+        tokenizer: None,
+        vision_model: None,
+    });
+
+    let t_total = Instant::now();
+    let db = MemexDb::open(&db_dir)?;
+    let root_id = db.register_root(&watch_dir)?;
+    let _ = reconcile_directory_diff(&db, root_id, &watch_dir, now_ms())?;
+    let drain = drain_pending_jobs(&db, &cache_dir, &mut worker, now_ms())?;
+    anyhow::ensure!(
+        drain.failed == 0
+            && drain.images_indexed == 1
+            && drain.pdfs_indexed == 1
+            && drain.text_indexed == 1,
+        "CPU fallback drain unexpected: {drain:?}"
+    );
+
+    let img_asset = db
+        .get_asset_by_rel_path(root_id, img_name)?
+        .context("missing indexed image")?;
+    let pdf_asset = db
+        .get_asset_by_rel_path(root_id, pdf_name)?
+        .context("missing indexed PDF")?;
+    let note_asset = db
+        .get_asset_by_rel_path(root_id, note_name)?
+        .context("missing indexed note")?;
+
+    let img_text: String = db
+        .unit_ids_for_asset(img_asset.id)?
+        .into_iter()
+        .filter_map(|uid| db.get_unit_detail(uid).ok().flatten())
+        .map(|d| d.extracted_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pdf_text: String = db
+        .unit_ids_for_asset(pdf_asset.id)?
+        .into_iter()
+        .filter_map(|uid| db.get_unit_detail(uid).ok().flatten())
+        .map(|d| d.extracted_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    anyhow::ensure!(
+        !img_text.trim().is_empty(),
+        "CPU fallback image OCR produced empty text"
+    );
+    anyhow::ensure!(
+        !pdf_text.trim().is_empty(),
+        "CPU fallback scanned PDF OCR produced empty text"
+    );
+
+    let test_queries = [
+        ("busqueda rapida nandu", "es_unaccented", note_asset.id),
+        ("Clase Random pseudoaleatorios", "es_code_ocr", img_asset.id),
+        ("technical document spanish", "en_semantic", pdf_asset.id),
+    ];
+    let mut query_results = Vec::new();
+    for (q, kind, _expected_id) in test_queries {
+        let resp = worker.send(&memex_types::WorkerRequest::EmbedText {
+            query: q.to_string(),
+        })?;
+        let memex_types::WorkerResponse::TextEmbedding { vec_int8 } = resp else {
+            anyhow::bail!("unexpected worker response for EmbedText");
+        };
+        anyhow::ensure!(
+            vec_int8.len() == EMBEDDING_DIM,
+            "expected {EMBEDDING_DIM} dims, got {}",
+            vec_int8.len()
+        );
+        let qv: [i8; EMBEDDING_DIM] = vec_int8
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("embedding conversion failed"))?;
+        let nonzero = qv.iter().any(|&v| v != 0);
+        anyhow::ensure!(nonzero, "query embedding is all zeros for '{q}'");
+        let hits = db.search_hybrid(q, Some(&qv), &SearchFilter::default(), 10)?;
+        anyhow::ensure!(!hits.is_empty(), "empty hybrid hits for '{q}'");
+        query_results.push(serde_json::json!({
+            "query": q,
+            "kind": kind,
+            "hit_count": hits.len(),
+            "top1_rel_path": hits[0].rel_path,
+            "top1_score": hits[0].score,
+        }));
+    }
+
+    // Zero-Lock-In verification: source files unchanged in BLAKE3, size, and mtime.
+    for (name, before) in &before_hashes {
+        let after = read_file_identity_with_retry(&watch_dir.join(name))?;
+        anyhow::ensure!(
+            before.blake3_hash == after.blake3_hash
+                && before.size_bytes == after.size_bytes
+                && before.mtime_ns == after.mtime_ns,
+            "Zero-Lock-In violated for {name}"
+        );
+    }
+
+    let worker_peak_private_mb = worker.peak_private_mb();
+    anyhow::ensure!(
+        worker_peak_private_mb < 1200.0,
+        "CPU fallback worker peak RAM {worker_peak_private_mb:.1} MB exceeded 1200 MB budget"
+    );
+    worker.shutdown();
+    let elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+
+    let report = serde_json::json!({
+        "force_cpu_active": true,
+        "directml_available": is_directml_available(),
+        "unicode_dir": watch_dir.to_string_lossy(),
+        "pdf_source": pdf_src.to_string_lossy(),
+        "elapsed_ms": elapsed_ms,
+        "drain": {
+            "images_indexed": drain.images_indexed,
+            "pdfs_indexed": drain.pdfs_indexed,
+            "text_indexed": drain.text_indexed,
+            "failed": drain.failed,
+        },
+        "ocr_image_chars": img_text.chars().count(),
+        "ocr_pdf_chars": pdf_text.chars().count(),
+        "ocr_pdf_preview": pdf_text.chars().take(240).collect::<String>(),
+        "queries": query_results,
+        "zero_lock_in_verified": true,
+        "worker_peak_private_mb": worker_peak_private_mb,
+        "sqlite_integrity_ok": db.integrity_check()?,
+    });
+    if let Some(parent) = json_out.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(json_out, serde_json::to_string_pretty(&report)?)?;
+    println!(
+        "[CPU-FALLBACK-E2E] OK | img_ocr={} chars | pdf_ocr={} chars | peak={:.1} MB | elapsed={:.0} ms",
+        img_text.chars().count(),
+        pdf_text.chars().count(),
+        worker_peak_private_mb,
+        elapsed_ms
+    );
+    println!("[SAVED] {}", json_out.display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -2189,6 +2852,7 @@ fn main() -> Result<()> {
             device,
             threads,
             limit,
+            variant,
             json_out,
         } => run_ocr_duel(
             &v5_dir,
@@ -2198,8 +2862,23 @@ fn main() -> Result<()> {
             &device,
             threads,
             limit,
+            &variant,
             &json_out,
         ),
+        Commands::EvalSemantic {
+            corpus_dir,
+            vision_model,
+            pdfium_dll,
+            specs,
+            json_out,
+        } => run_eval_semantic(&corpus_dir, &vision_model, &pdfium_dll, &specs, &json_out),
+        Commands::CpuFallbackE2e {
+            models_dir,
+            corpus_dir,
+            pdfium_dll,
+            worker_exe,
+            json_out,
+        } => run_cpu_fallback_e2e(&models_dir, &corpus_dir, &pdfium_dll, worker_exe, &json_out),
         Commands::Gate2Bench {
             models_dir,
             corpus_dir,
