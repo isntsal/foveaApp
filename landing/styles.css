@@ -611,11 +611,17 @@ img {
 
 .code-panel pre {
   margin: 0;
-  padding: 20px;
+  padding: 20px 24px;
   overflow-x: auto;
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
   font-size: var(--text-sm);
   line-height: 1.6;
+}
+
+.code-panel pre code {
+  display: inline-block;
+  min-width: 100%;
+  padding-right: 16px;
 }
 
 /* ==========================================================================
@@ -804,9 +810,8 @@ img {
   }
 
   .code-panel pre {
-    white-space: pre-wrap;
-    word-break: break-word;
-    padding: 16px;
+    overflow-x: auto;
+    padding: 16px 20px;
   }
 
   .closing-band {
