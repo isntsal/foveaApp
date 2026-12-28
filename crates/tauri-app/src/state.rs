@@ -120,6 +120,18 @@ fn env_path_pair(primary: &str, legacy: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn resolve_bundled_path(exe_dir: &Path, filename: &str) -> Option<PathBuf> {
+    let sibling = exe_dir.join(filename);
+    if sibling.exists() {
+        return Some(sibling);
+    }
+    let res = exe_dir.join("resources").join(filename);
+    if res.exists() {
+        return Some(res);
+    }
+    None
+}
+
 fn default_worker_exe() -> PathBuf {
     if let Some(p) = env_path_pair("FOVEA_WORKER_EXE", "MEMEX_WORKER_EXE")
         && p.exists()
@@ -128,15 +140,9 @@ fn default_worker_exe() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
+        && let Some(found) = resolve_bundled_path(dir, "memex-worker.exe")
     {
-        let sibling = dir.join("memex-worker.exe");
-        if sibling.exists() {
-            return sibling;
-        }
-        let res = dir.join("resources").join("memex-worker.exe");
-        if res.exists() {
-            return res;
-        }
+        return found;
     }
     local_dev_root()
         .join("target")
@@ -152,15 +158,9 @@ fn default_pdfium_dll() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
+        && let Some(found) = resolve_bundled_path(dir, "pdfium.dll")
     {
-        let sibling = dir.join("pdfium.dll");
-        if sibling.exists() {
-            return sibling;
-        }
-        let res = dir.join("resources").join("pdfium.dll");
-        if res.exists() {
-            return res;
-        }
+        return found;
     }
     local_dev_root().join("bin").join("pdfium.dll")
 }
@@ -340,5 +340,31 @@ mod tests {
 
         cache.clear();
         assert!(cache.get("q0").is_none());
+    }
+
+    #[test]
+    fn resolve_bundled_path_prefers_sibling_then_resources() {
+        let base = std::env::temp_dir().join(format!(
+            "fovea_bundle_resolve_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let res_dir = base.join("resources");
+        fs::create_dir_all(&res_dir).unwrap();
+
+        assert!(resolve_bundled_path(&base, "pdfium.dll").is_none());
+
+        let in_res = res_dir.join("pdfium.dll");
+        fs::write(&in_res, b"res").unwrap();
+        assert_eq!(resolve_bundled_path(&base, "pdfium.dll"), Some(in_res));
+
+        let sibling = base.join("pdfium.dll");
+        fs::write(&sibling, b"sib").unwrap();
+        assert_eq!(resolve_bundled_path(&base, "pdfium.dll"), Some(sibling));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

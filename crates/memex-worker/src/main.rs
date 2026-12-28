@@ -37,6 +37,8 @@ struct Args {
     tokenizer: Option<PathBuf>,
     #[arg(long)]
     vision_model: Option<PathBuf>,
+    #[arg(long, default_value_t = false)]
+    force_cpu: bool,
 }
 
 fn now_secs() -> u64 {
@@ -64,7 +66,7 @@ fn load_ocr_engine(
             models_dir.display()
         )
     })?;
-    if ocr_device.eq_ignore_ascii_case("dml") {
+    if ocr_device.eq_ignore_ascii_case("dml") && !core_inference::is_force_cpu() {
         Ok(OcrEngine::load(
             &files.det_path,
             &files.rec_path,
@@ -303,6 +305,9 @@ impl WorkerState {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.force_cpu {
+        core_inference::set_force_cpu(true);
+    }
     let timeout = args.idle_timeout_secs;
     let last_active = Arc::new(AtomicU64::new(now_secs()));
     let busy = Arc::new(AtomicBool::new(false));

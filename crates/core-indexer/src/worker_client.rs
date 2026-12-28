@@ -170,6 +170,17 @@ impl WorkerClient {
         if let Some(vm) = &self.config.vision_model {
             cmd.arg("--vision-model").arg(vm);
         }
+        let force_cpu = std::env::var("FOVEA_FORCE_CPU")
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+        if force_cpu {
+            cmd.arg("--force-cpu").env("FOVEA_FORCE_CPU", "1");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

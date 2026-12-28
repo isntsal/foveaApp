@@ -4,7 +4,10 @@ pub mod ocr;
 pub mod preprocess;
 pub mod siglip;
 
-pub use env::{build_cpu_session, build_directml_session, is_directml_available, shared_ort_env};
+pub use env::{
+    build_cpu_session, build_directml_session, is_directml_available, is_force_cpu,
+    parse_force_cpu_value, set_force_cpu, shared_ort_env,
+};
 pub use memory::{compact_process_heaps, read_process_memory_mb};
 pub use ocr::{
     OCR_MAX_SIDE, OCR_TILE_OVERLAP, OCR_TILE_WINDOW, OcrEngine, OcrModelFiles, OcrPipelineProfile,
