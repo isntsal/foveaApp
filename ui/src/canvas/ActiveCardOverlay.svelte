@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { UnitDetail_Serialize as UnitDetail } from "../bindings";
   import { STRINGS, type LangChoice } from "../i18n";
+  import { formatDetailMetaSuffix } from "../spotlight/highlight";
   import type { SelectedCardRect } from "./types";
 
   let {
@@ -56,21 +57,14 @@
     return { left, top };
   });
 
-  const formatLabel = $derived.by(() => {
-    const c = selection.card;
-    if (c.kind === "pdf") {
-      return c.pageCount
-        ? `${t.formatPdf} · ${c.unitIndex + 1}/${c.pageCount}`
-        : `${t.formatPdf} · p. ${c.unitIndex + 1}`;
-    }
-    if (c.kind === "text") return t.formatText;
-    return t.formatImage;
-  });
-
-  const dimLabel = $derived(
-    selection.card.width && selection.card.height
-      ? `${selection.card.width} × ${selection.card.height}`
-      : "—",
+  const metaSuffix = $derived(
+    formatDetailMetaSuffix({
+      kind: selection.card.kind,
+      unit_index: selection.card.unitIndex,
+      page_count: selection.card.pageCount,
+      width: selection.card.width,
+      height: selection.card.height,
+    }),
   );
 
   const hasSavedNote = $derived(Boolean(noteDraft.trim()));
@@ -111,22 +105,13 @@
   <div class="overlay-head">
     <div class="overlay-titles">
       <h2 class="overlay-title">{selection.card.title}</h2>
-      <p class="overlay-path">{selection.card.relPath}</p>
+      <p class="overlay-path">
+        {selection.card.relPath}{#if metaSuffix}<span class="overlay-path-meta">{" · "}{metaSuffix}</span>{/if}
+      </p>
     </div>
     <button type="button" class="overlay-close" onclick={onClose} aria-label={t.closeInspectorAria}>
       ×
     </button>
-  </div>
-
-  <div class="overlay-colophon">
-    <div class="overlay-cell">
-      <span class="overlay-cell-label">{t.colBoardFormat}</span>
-      <span class="overlay-cell-val">{formatLabel}</span>
-    </div>
-    <div class="overlay-cell">
-      <span class="overlay-cell-label">{t.colBoardDim}</span>
-      <span class="overlay-cell-val">{dimLabel}</span>
-    </div>
   </div>
 
   {#if excerptText}

@@ -460,6 +460,19 @@
                   class="col-pop-item"
                   onclick={() => {
                     menuCollectionId = null;
+                    renamingCollectionId = col.id;
+                    renameDraft = col.name;
+                  }}
+                >
+                  {t.renameBoardBtn}
+                </button>
+                <div class="col-pop-divider"></div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="col-pop-item"
+                  onclick={() => {
+                    menuCollectionId = null;
                     onExportCollectionMarkdown(col.id);
                   }}
                 >
@@ -475,18 +488,6 @@
                   }}
                 >
                   {t.exportFolderCopy}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="col-pop-item"
-                  onclick={() => {
-                    menuCollectionId = null;
-                    renamingCollectionId = col.id;
-                    renameDraft = col.name;
-                  }}
-                >
-                  {t.renameBoardBtn}
                 </button>
 
                 <div class="col-pop-divider"></div>
@@ -856,7 +857,9 @@
     left: 6px;
     top: calc(100% + 4px);
     z-index: 45;
-    width: 192px;
+    width: 208px;
+    max-height: 300px;
+    overflow-y: auto;
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);

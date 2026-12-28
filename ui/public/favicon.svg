@@ -1,17 +1,17 @@
 <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
   <style>
     path {
-      stroke: #121619;
+      stroke: #14171a;
     }
     circle {
-      fill: #185e4b;
+      fill: #14171a;
     }
     @media (prefers-color-scheme: dark) {
       path {
-        stroke: #f0f2f1;
+        stroke: #ecefed;
       }
       circle {
-        fill: #45b38f;
+        fill: #ecefed;
       }
     }
   </style>

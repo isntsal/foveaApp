@@ -55,6 +55,12 @@
   gap: 8px;
 }
 
+.setup-panel-compact {
+  max-width: 520px;
+  padding: 24px 28px;
+  gap: 16px;
+}
+
 .setup-intro {
   display: flex;
   flex-direction: column;
@@ -172,6 +178,33 @@
 .row-state.verified {
   color: var(--accent);
   font-weight: 600;
+}
+
+.manifest-row-skeleton {
+  padding: 6px 14px;
+}
+
+.row-skel-name {
+  width: 52%;
+  height: 13px;
+}
+
+.row-skel-role {
+  width: 38%;
+  height: 12px;
+  margin-top: 3px;
+}
+
+.row-skel-size {
+  width: 54px;
+  height: 13px;
+  justify-self: end;
+}
+
+.row-skel-state {
+  width: 68px;
+  height: 13px;
+  justify-self: end;
 }
 
 .setup-error {
@@ -298,6 +331,31 @@
   background: var(--accent-tint);
 }
 
+.quiet-action {
+  appearance: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.quiet-action:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-tint);
+}
+
+.quiet-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .source-note {
   font-family: var(--font-sans);
   font-size: var(--text-sm);
@@ -329,7 +387,8 @@
 @media (prefers-reduced-motion: reduce) {
   .progress-fill,
   .primary-action,
-  .secondary-action {
+  .secondary-action,
+  .quiet-action {
     transition: none;
   }
 }

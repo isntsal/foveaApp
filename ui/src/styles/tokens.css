@@ -34,11 +34,12 @@
   --border-strong: #bfc7ce;
   --ink: #121619;
   --ink-muted: #525c65;
-  --accent: #185e4b;
-  --accent-hover: #11493a;
-  --accent-tint: rgba(24, 94, 75, 0.10);
-  --mark-bg: rgba(24, 94, 75, 0.16);
+  --accent: #14171a;
+  --accent-hover: #282e34;
+  --accent-tint: rgba(20, 23, 26, 0.08);
+  --mark-bg: rgba(20, 23, 26, 0.14);
   --on-accent: #ffffff;
+  --on-accent-divider: rgba(255, 255, 255, 0.28);
   --error: #b42318;
   --lacquer-emerald: #185e4b;
   --lacquer-cobalt: #234e68;
@@ -66,11 +67,12 @@
   --border-strong: #b4ab9a;
   --ink: #171816;
   --ink-muted: #525049;
-  --accent: #1b5e49;
-  --accent-hover: #144938;
-  --accent-tint: rgba(27, 94, 73, 0.10);
-  --mark-bg: rgba(27, 94, 73, 0.16);
-  --on-accent: #faf8f3;
+  --accent: #1d1c19;
+  --accent-hover: #33312c;
+  --accent-tint: rgba(29, 28, 25, 0.08);
+  --mark-bg: rgba(29, 28, 25, 0.14);
+  --on-accent: #faf7f0;
+  --on-accent-divider: rgba(250, 247, 240, 0.28);
   --error: #9e3329;
   --lacquer-emerald: #1b5e49;
   --lacquer-cobalt: #234e68;
@@ -92,11 +94,12 @@
   --border-strong: #414d49;
   --ink: #f0f2f1;
   --ink-muted: #9ba5a1;
-  --accent: #45b38f;
-  --accent-hover: #58c7a3;
-  --accent-tint: rgba(69, 179, 143, 0.15);
-  --mark-bg: rgba(69, 179, 143, 0.24);
-  --on-accent: #0b1210;
+  --accent: #ecefed;
+  --accent-hover: #d8ddd9;
+  --accent-tint: rgba(236, 239, 237, 0.11);
+  --mark-bg: rgba(236, 239, 237, 0.22);
+  --on-accent: #141615;
+  --on-accent-divider: rgba(20, 22, 21, 0.26);
   --error: #f0756c;
   --lacquer-emerald: #45b38f;
   --lacquer-cobalt: #5c9ec4;
@@ -138,13 +141,19 @@ body,
   font-size: var(--text-base);
 }
 
-/* Brand-coherent translucent highlight for OCR / lexical matches */
+/* Neutral high-contrast highlight for OCR / lexical matches (WCAG AA >= 4.5:1) */
 .ocr-mark {
   background: var(--mark-bg);
   color: var(--ink);
   padding: 0 3px;
   border-radius: 2px;
   font-weight: 500;
+}
+
+/* Architectural high-contrast keyboard focus ring */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Tactile keycaps inside shortcuts popover */
@@ -242,5 +251,47 @@ kbd.keycap {
   .lang-btn,
   .theme-select {
     transition: none;
+  }
+
+  .skeleton-block::after {
+    animation: none;
+    display: none;
+  }
+}
+
+/* Shared restrained skeleton loading pattern */
+.skeleton-block {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface-tint);
+  border-radius: var(--radius-sm);
+}
+
+.skeleton-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--bg-surface) 50%,
+    transparent 100%
+  );
+  opacity: 0.45;
+  animation: fovea-shimmer 1.35s var(--ease-out) infinite;
+}
+
+.skeleton-line {
+  height: 14px;
+  border-radius: var(--radius-sm);
+}
+
+@keyframes fovea-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
   }
 }

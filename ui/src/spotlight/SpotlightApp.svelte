@@ -21,9 +21,9 @@
     type ThemeChoice,
   } from "../theme";
   import {
-    classifyMatchSignal,
+    formatDetailMetaSuffix,
+    getCardExceptionIndicator,
     splitHighlightSegments,
-    type MatchSignalKind,
   } from "./highlight";
   import {
     lacquerVar,
@@ -95,18 +95,24 @@
   let usedSemantic = $state(false);
   let totalUnits = $state(0);
   let watchedRoots = $state<WatchedRootInfo[]>([]);
-  let showFoldersPanel = $state(false);
   let pickingFolder = $state(false);
   let pickingFiles = $state(false);
   let isDraggingOver = $state(false);
   let shortcutLabel = $state("Alt+Space");
   let showShortcutsPopover = $state(false);
   let showShortcutEditor = $state(false);
+  let showAddMenu = $state(false);
+  let showMoreActionsMenu = $state(false);
+  let showActiveColMenu = $state(false);
   let shortcutDraft = $state("alt+space");
   let shortcutError = $state<string | null>(null);
   let dismissedIndexingError = $state<string | null>(null);
   let toast = $state<string | null>(null);
   let searching = $state(false);
+  let hasLoadedOnce = $state(false);
+  let previewLoadingDemo = $state(false);
+  let viewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1280);
+  let previewPaneWidth = $state(0);
   let lastSearchedQuery = $state("");
   let errorMessage = $state<string | null>(null);
   let pastedPreviewUrl = $state<string | null>(null);
@@ -286,30 +292,38 @@
     }
   }
 
-  function signalLabel(sig: MatchSignalKind): string {
-    if (sig === "both") return t.signalBoth;
-    if (sig === "ocr") return t.signalOcr;
-    if (sig === "visual") return t.signalVisual;
-    return t.signalIndex;
+  function closeAllPopovers() {
+    showDetailFolderMenu = false;
+    showMoreActionsMenu = false;
+    showAddMenu = false;
+    showActiveColMenu = false;
+    showShortcutsPopover = false;
+    showShortcutEditor = false;
   }
 
-  function formatKindLabel(hitOrDetail: {
-    kind: AssetKind;
-    unit_index: number;
-    page_count?: number | null;
-  }): string {
-    if (hitOrDetail.kind === "pdf") {
-      return hitOrDetail.page_count
-        ? `${t.formatPdf} · ${hitOrDetail.unit_index + 1}/${hitOrDetail.page_count}`
-        : `${t.formatPdf} · p. ${hitOrDetail.unit_index + 1}`;
-    }
-    if (hitOrDetail.kind === "text") return t.formatText;
-    return t.formatImage;
+  function openQuickLook() {
+    if (!detail) return;
+    closeAllPopovers();
+    mergeModal = null;
+    quickLookOpen = true;
   }
 
-  const selectedSignal = $derived<MatchSignalKind>(
-    selectedHit ? classifyMatchSignal(selectedHit) : "index",
+  function openMergeModal(sourceId: number, targetId: number | null = null) {
+    closeAllPopovers();
+    quickLookOpen = false;
+    mergeModal = { sourceId, targetId };
+  }
+
+  const detailMetaSuffix = $derived(detail ? formatDetailMetaSuffix(detail) : null);
+  const activeIndexingFile = $derived(progress?.active ? progress.current_file : null);
+  const indicatorsByUnit = $derived(
+    new Map(hits.map((h) => [h.unit_id, getCardExceptionIndicator(h, activeIndexingFile)])),
   );
+  const showSkeleton = $derived(previewLoadingDemo || (!hasLoadedOnce && searching));
+  const compactInspectorActions = $derived(
+    viewportWidth <= 860 || (previewPaneWidth > 0 && previewPaneWidth < 495),
+  );
+  const ultraCompactActions = $derived(previewPaneWidth > 0 && previewPaneWidth < 290);
   const excerptSegments = $derived(
     detail?.extracted_text ? splitHighlightSegments(detail.extracted_text, query) : [],
   );
@@ -422,7 +436,7 @@
         ),
         dominant_rgb: 0x1b1d1a,
         snippet:
-          "DirectML session with memory pattern disabled, parallel execution off, and commit_from_file.",
+          "DirectML session builder configured with memory pattern disabled, parallel execution off, and commit_from_file for stable GPU inference on Windows.\n\nWhen FOVEA_FORCE_CPU=1 is active, session initialization skips DirectML and binds strictly to AVX2 CPU execution without altering indexed vectors.",
       },
       {
         unit_id: 2,
@@ -1032,6 +1046,7 @@
       totalUnits = demoData.hits.length;
       detail = filtered[0] ? demoData.details[filtered[0].unit_id] : null;
       lastSearchedQuery = text.trim();
+      hasLoadedOnce = true;
       searching = false;
       return;
     }
@@ -1056,6 +1071,7 @@
       }
     } finally {
       if (token === searchToken) {
+        hasLoadedOnce = true;
         searching = false;
       }
     }
@@ -1514,7 +1530,11 @@
 
     if (event.code === "Space" && event.ctrlKey && detail) {
       event.preventDefault();
-      quickLookOpen = !quickLookOpen;
+      if (quickLookOpen) {
+        quickLookOpen = false;
+      } else {
+        openQuickLook();
+      }
       return;
     }
 
@@ -1524,6 +1544,12 @@
         mergeModal = null;
       } else if (showDetailFolderMenu) {
         showDetailFolderMenu = false;
+      } else if (showMoreActionsMenu) {
+        showMoreActionsMenu = false;
+      } else if (showAddMenu) {
+        showAddMenu = false;
+      } else if (showActiveColMenu) {
+        showActiveColMenu = false;
       } else if (quickLookOpen) {
         quickLookOpen = false;
       } else if (multiSelectedUnitIds.size > 0) {
@@ -1533,8 +1559,6 @@
         shortcutError = null;
       } else if (showShortcutsPopover) {
         showShortcutsPopover = false;
-      } else if (showFoldersPanel) {
-        showFoldersPanel = false;
       } else if (pastedPreviewUrl || pastedSourcePath || pastedBase64) {
         clearVisualSearch();
       } else if (query.trim()) {
@@ -1567,7 +1591,7 @@
       detail
     ) {
       event.preventDefault();
-      quickLookOpen = true;
+      openQuickLook();
       return;
     }
 
@@ -1657,6 +1681,9 @@
       if (params.get("empty") === "1") {
         previewEmptyDemo = true;
       }
+      if (params.get("loading") === "1") {
+        previewLoadingDemo = true;
+      }
       const qText = params.get("q");
       if (qText !== null) {
         initialQuery = qText;
@@ -1669,7 +1696,7 @@
         showShortcutsPopover = true;
       }
       if (params.get("mergeDialog") === "1") {
-        mergeModal = { sourceId: 2, targetId: 1 };
+        openMergeModal(2, 1);
       }
     }
 
@@ -1679,7 +1706,7 @@
         multiSelectedUnitIds = new Set(hits.slice(0, 3).map((h) => h.unit_id));
       }
       if (openQuickLookAfterLoad && detail) {
-        quickLookOpen = true;
+        openQuickLook();
       }
     });
 
@@ -1783,8 +1810,17 @@
         showShortcutsPopover = false;
         showShortcutEditor = false;
       }
-      if (showDetailFolderMenu && !target?.closest(".detail-folder-wrap")) {
+      if (showDetailFolderMenu && !target?.closest(".detail-folders-row")) {
         showDetailFolderMenu = false;
+      }
+      if (showMoreActionsMenu && !target?.closest(".more-actions-wrap")) {
+        showMoreActionsMenu = false;
+      }
+      if (showAddMenu && !target?.closest(".add-split")) {
+        showAddMenu = false;
+      }
+      if (showActiveColMenu && !target?.closest(".active-col-menu-wrap")) {
+        showActiveColMenu = false;
       }
     };
     window.addEventListener("storage", onStorage);
@@ -1809,7 +1845,7 @@
   );
 </script>
 
-<svelte:window onkeydown={handleKeydown} onpaste={handlePaste} />
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={handleKeydown} onpaste={handlePaste} />
 
 <div class="shell">
   <header class="masthead">
@@ -1946,39 +1982,66 @@
             {t.filteringSource(basename(activeRoot.path))} ×
           </button>
         {/if}
-        <span class="library-count">
-          {totalUnits} {totalUnits === 1 ? t.itemSingular : t.itemPlural} {t.indexedSuffix}
-        </span>
-        {#if watchedRoots.length > 0}
+        <div class="add-split">
           <button
             type="button"
-            class={["ghost-link", (showFoldersPanel || filterRootId !== null) && "active-link"]}
-            aria-expanded={showFoldersPanel}
-            onclick={() => (showFoldersPanel = !showFoldersPanel)}
+            class="primary-action primary-compact add-split-main"
+            disabled={pickingFiles}
+            onclick={() => {
+              showAddMenu = false;
+              void addFiles();
+            }}
+            title={t.addFilesTitle}
           >
-            {t.sources} ({watchedRoots.length})
+            {pickingFiles ? t.addFilesOpening : `+ ${t.addFiles}`}
           </button>
-        {/if}
-        <button
-          type="button"
-          class="ghost-link"
-          disabled={pickingFolder}
-          onclick={() => void addFolder()}
-          title={t.watchFolderTitle}
-        >
-          {pickingFolder ? t.addFilesOpening : t.watchFolder}
-        </button>
-        <button
-          type="button"
-          class="primary-action primary-compact"
-          disabled={pickingFiles}
-          onclick={() => void addFiles()}
-          title={t.addFilesTitle}
-        >
-          {pickingFiles ? t.addFilesOpening : `+ ${t.addFiles}`}
-        </button>
+          <button
+            type="button"
+            class="primary-action primary-compact add-split-caret"
+            aria-label={t.addMenuAria}
+            aria-expanded={showAddMenu}
+            onclick={() => {
+              const next = !showAddMenu;
+              closeAllPopovers();
+              showAddMenu = next;
+            }}
+          >
+            ▾
+          </button>
+          {#if showAddMenu}
+            <div class="toolbar-popover" role="menu" aria-label={t.addMenuAria}>
+              <button
+                type="button"
+                role="menuitem"
+                class="toolbar-pop-item"
+                disabled={pickingFiles}
+                onclick={() => {
+                  showAddMenu = false;
+                  void addFiles();
+                }}
+              >
+                {t.addFiles}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="toolbar-pop-item"
+                disabled={pickingFolder}
+                onclick={() => {
+                  showAddMenu = false;
+                  void addFolder();
+                }}
+              >
+                {pickingFolder ? t.addFilesOpening : t.watchFolder}
+              </button>
+            </div>
+          {/if}
+        </div>
       </div>
     </div>
+    {#if searching && hasLoadedOnce}
+      <div class="search-progress-line" aria-hidden="true"></div>
+    {/if}
   </header>
 
   {#if progress?.active}
@@ -1999,40 +2062,6 @@
         {t.dismiss}
       </button>
     </div>
-  {/if}
-
-  {#if showFoldersPanel && watchedRoots.length > 0}
-    <section class="folders-drawer" aria-label={t.sources}>
-      <div class="folders-list">
-        {#each watchedRoots as root (root.id)}
-          <div class={["folder-row", filterRootId === root.id && "filtered"]}>
-            <button
-              type="button"
-              class="folder-select-btn"
-              title={t.filterBySource}
-              aria-pressed={filterRootId === root.id}
-              onclick={() => toggleRootFilter(root.id)}
-            >
-              <span class="folder-name">{basename(root.path)}</span>
-              <span class="folder-kind">{root.enabled ? t.watchedFolderBadge : t.addedFilesBadge}</span>
-              <span class="folder-path">{root.path}</span>
-            </button>
-            <div class="folder-row-right">
-              <span class="folder-count">
-                {root.asset_count} {root.asset_count === 1 ? t.fileSingular : t.filePlural}
-              </span>
-              <button
-                type="button"
-                class="text-action danger-action"
-                onclick={() => void removeFolder(root.id, root.path)}
-              >
-                {t.remove}
-              </button>
-            </div>
-          </div>
-        {/each}
-      </div>
-    </section>
   {/if}
 
   {#if hasVisualQuery}
@@ -2074,11 +2103,11 @@
         onDeleteCollection={(id) => void deleteCollectionAction(id)}
         onTransferFiles={(id) => void pickFilesIntoCollection(id)}
         onOpenCollectionInBoard={(id) => void openCollectionInBoardAction(id)}
-        onOpenMergeModal={(srcId, dstId = null) => (mergeModal = { sourceId: srcId, targetId: dstId })}
+        onOpenMergeModal={(srcId, dstId = null) => openMergeModal(srcId, dstId)}
         onExportCollectionMarkdown={(id) => void exportCollectionMarkdownAction(id)}
         onExportCollection={(id) => void exportCollectionAction(id)}
         onAssignAssetsByDrop={(cid, assetIds) => void assignAssetsAction(cid, assetIds)}
-        onDropFolderOnFolder={(srcId, dstId) => (mergeModal = { sourceId: srcId, targetId: dstId })}
+        onDropFolderOnFolder={(srcId, dstId) => openMergeModal(srcId, dstId)}
         onApplySavedSearch={(saved) => void applySavedSearchAction(saved)}
         onCreateSavedSearch={(name) => void createSavedSearchAction(name)}
         onDeleteSavedSearch={(id) => void deleteSavedSearchAction(id)}
@@ -2113,29 +2142,57 @@
             >
               {t.activeFolderBoard}
             </button>
-            {#if collections.length >= 2}
+            <div class="active-col-menu-wrap">
               <button
                 type="button"
-                class="text-action"
-                onclick={() => (mergeModal = { sourceId: activeCollection.id, targetId: null })}
+                class="more-actions-btn"
+                aria-label={t.moreActionsAria}
+                aria-expanded={showActiveColMenu}
+                onclick={() => {
+                  const next = !showActiveColMenu;
+                  closeAllPopovers();
+                  showActiveColMenu = next;
+                }}
               >
-                {t.activeFolderMerge}
+                ···
               </button>
-            {/if}
-            <button
-              type="button"
-              class="text-action"
-              onclick={() => void exportCollectionMarkdownAction(activeCollection.id)}
-            >
-              {t.activeFolderMarkdown}
-            </button>
-            <button
-              type="button"
-              class="text-action"
-              onclick={() => void exportCollectionAction(activeCollection.id)}
-            >
-              {t.activeFolderExport}
-            </button>
+              {#if showActiveColMenu}
+                <div class="toolbar-popover" role="menu" aria-label={activeCollection.name}>
+                  {#if collections.length >= 2}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="toolbar-pop-item"
+                      onclick={() => openMergeModal(activeCollection.id, null)}
+                    >
+                      {t.mergeIntoFolder}
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="toolbar-pop-item"
+                    onclick={() => {
+                      showActiveColMenu = false;
+                      void exportCollectionMarkdownAction(activeCollection.id);
+                    }}
+                  >
+                    {t.exportFolderMarkdown}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="toolbar-pop-item"
+                    onclick={() => {
+                      showActiveColMenu = false;
+                      void exportCollectionAction(activeCollection.id);
+                    }}
+                  >
+                    {t.exportFolderCopy}
+                  </button>
+                </div>
+              {/if}
+            </div>
           </div>
         </div>
       {/if}
@@ -2186,7 +2243,34 @@
         <p class="error-line">{errorMessage}</p>
       {/if}
 
-      {#if hits.length === 0}
+      {#if showSkeleton}
+        {#if viewMode === "list"}
+          <div class="plate-list" aria-busy="true" aria-label={t.loadingLabel}>
+            {#each [0, 1, 2, 3, 4] as s (s)}
+              <div class="list-row list-row-skeleton">
+                <div class="list-thumb-frame skeleton-block"></div>
+                <div class="list-body">
+                  <div class="skeleton-block skeleton-line skeleton-w-50"></div>
+                  <div class="skeleton-block skeleton-line skeleton-w-75"></div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div class="plate-grid" aria-busy="true" aria-label={t.loadingLabel}>
+            {#each [0, 1, 2, 3, 4, 5] as s (s)}
+              <div class="plate plate-skeleton">
+                <div class="plate-mat">
+                  <div class="plate-frame skeleton-block"></div>
+                </div>
+                <div class="plate-caption">
+                  <div class="skeleton-block skeleton-line skeleton-w-70"></div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {:else if hits.length === 0}
         <div class="empty-state">
           {#if totalUnits === 0}
             <div class="empty-hero">
@@ -2265,12 +2349,15 @@
               <div class="list-body">
                 <div class="list-top-line">
                   <span class="list-name">{basename(hit.rel_path)}</span>
-                  {#if hit.kind === "pdf"}
-                    <span class="plate-page">p. {hit.unit_index + 1}</span>
-                  {/if}
-                  {#if classifyMatchSignal(hit) !== "index"}
-                    <span class={["signal-meta", `sig-${classifyMatchSignal(hit)}`]}>
-                      {signalLabel(classifyMatchSignal(hit))}
+                  {#if indicatorsByUnit.get(hit.unit_id)}
+                    <span class={["plate-exception", indicatorsByUnit.get(hit.unit_id)?.kind !== "page" && "is-status"]}>
+                      {#if indicatorsByUnit.get(hit.unit_id)?.kind === "page"}
+                        p. {hit.unit_index + 1}
+                      {:else if indicatorsByUnit.get(hit.unit_id)?.kind === "pending"}
+                        {t.cardStatusIndexing}
+                      {:else}
+                        {t.cardStatusNoPreview}
+                      {/if}
                     </span>
                   {/if}
                 </div>
@@ -2318,22 +2405,17 @@
               </div>
               <div class="plate-caption">
                 <span class="plate-name">{basename(hit.rel_path)}</span>
-                <div class="plate-meta-line">
-                  <span>
-                    {#if hit.kind === "pdf"}
+                {#if indicatorsByUnit.get(hit.unit_id)}
+                  <span class={["plate-exception", indicatorsByUnit.get(hit.unit_id)?.kind !== "page" && "is-status"]}>
+                    {#if indicatorsByUnit.get(hit.unit_id)?.kind === "page"}
                       p. {hit.unit_index + 1}
-                    {:else if hit.kind === "text"}
-                      {t.formatText}
+                    {:else if indicatorsByUnit.get(hit.unit_id)?.kind === "pending"}
+                      {t.cardStatusIndexing}
                     {:else}
-                      {t.formatImage}
+                      {t.cardStatusNoPreview}
                     {/if}
                   </span>
-                  {#if classifyMatchSignal(hit) !== "index"}
-                    <span class={["signal-meta", `sig-${classifyMatchSignal(hit)}`]}>
-                      {signalLabel(classifyMatchSignal(hit))}
-                    </span>
-                  {/if}
-                </div>
+                {/if}
               </div>
             </button>
           {/each}
@@ -2341,13 +2423,27 @@
       {/if}
     </section>
 
-    <aside class="preview-pane" aria-label="Selected item preview">
-      {#if detail}
+    <aside
+      class="preview-pane"
+      aria-label="Selected item preview"
+      bind:clientWidth={previewPaneWidth}
+    >
+      {#if showSkeleton}
+        <div class="preview-media preview-media-skeleton skeleton-block" aria-busy="true" aria-label={t.loadingLabel}></div>
+        <div class="colophon-head">
+          <div class="skeleton-block skeleton-line skeleton-w-60"></div>
+          <div class="skeleton-block skeleton-line skeleton-w-85"></div>
+        </div>
+        <div class="preview-excerpt-skeleton skeleton-block"></div>
+        <div class="preview-actions">
+          <div class="skeleton-block preview-action-skeleton"></div>
+        </div>
+      {:else if detail}
         {#if detail.thumb_key}
           <button
             type="button"
             class="preview-media"
-            onclick={() => (quickLookOpen = true)}
+            onclick={openQuickLook}
             title={`${t.quickLook} (Space)`}
           >
             <img
@@ -2363,40 +2459,22 @@
             <button
               type="button"
               class="quicklook-trigger"
-              onclick={() => (quickLookOpen = true)}
+              onclick={openQuickLook}
               title={`${t.quickLook} (Space)`}
             >
               {t.quickLook}
             </button>
           </div>
-          <p class="preview-path">{detail.rel_path}</p>
-        </div>
-
-        <div class="colophon-grid" role="group" aria-label="Item specifications">
-          <div class="colophon-cell">
-            <span class="colophon-label">{t.colFormat}</span>
-            <span class="colophon-val">{formatKindLabel(detail)}</span>
-          </div>
-          <div class="colophon-cell">
-            <span class="colophon-label">{t.colResolution}</span>
-            <span class="colophon-val">
-              {#if detail.width && detail.height}
-                {detail.width} × {detail.height}
-              {:else}
-                —
-              {/if}
-            </span>
-          </div>
-          <div class="colophon-cell">
-            <span class="colophon-label">{t.colSignal}</span>
-            <span class={["colophon-val", `sig-text-${selectedSignal}`]}>
-              {signalLabel(selectedSignal)}
-            </span>
-          </div>
+          <p class="preview-path">
+            <span class="preview-path-text">{detail.rel_path}</span>{#if detailMetaSuffix}<span class="preview-path-meta">{" · "}{detailMetaSuffix}</span>{/if}
+          </p>
         </div>
 
         {#if detail.extracted_text.trim()}
-          <pre class="preview-excerpt" bind:this={excerptEl}>{#each excerptSegments as seg}{#if seg.match}<mark class="ocr-mark">{seg.text}</mark>{:else}{seg.text}{/if}{/each}</pre>
+          <pre
+            class={["preview-excerpt", !detail.thumb_key && "preview-excerpt-tall"]}
+            bind:this={excerptEl}
+          >{#each excerptSegments as seg}{#if seg.match}<mark class="ocr-mark">{seg.text}</mark>{:else}{seg.text}{/if}{/each}</pre>
         {/if}
 
         <div class="detail-folders-row">
@@ -2408,57 +2486,121 @@
               onclick={() => selectCollectionScope(col.id)}
             >
               <span class="sb-dot-inline" style:background={lacquerVar(col.color_tag)}></span>
-              <span>{col.name}</span>
+              <span class="detail-folder-name">{col.name}</span>
             </button>
           {/each}
-          <div class="detail-folder-wrap">
-            <button
-              type="button"
-              class="detail-folder-add"
-              aria-expanded={showDetailFolderMenu}
-              onclick={() => (showDetailFolderMenu = !showDetailFolderMenu)}
-            >
-              {t.addFolderTagBtn}
-            </button>
-            {#if showDetailFolderMenu}
-              <div class="detail-folder-popover" role="menu" aria-label={t.itemFoldersLabel}>
-                {#if collections.length === 0}
-                  <span class="detail-folder-empty">{t.noFoveaFoldersYet}</span>
-                {:else}
-                  {#each collections as col (col.id)}
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={detail.collection_ids.includes(col.id)}
-                      class="detail-folder-option"
-                      onclick={() => void toggleDetailCollection(col.id)}
-                    >
-                      <span class="sb-dot-inline" style:background={lacquerVar(col.color_tag)}></span>
-                      <span class="detail-folder-opt-name">{col.name}</span>
-                      {#if detail.collection_ids.includes(col.id)}
-                        <span class="detail-folder-check">✓</span>
-                      {/if}
-                    </button>
-                  {/each}
-                {/if}
-              </div>
-            {/if}
-          </div>
+          <button
+            type="button"
+            class="detail-folder-add"
+            aria-expanded={showDetailFolderMenu}
+            onclick={() => {
+              const next = !showDetailFolderMenu;
+              closeAllPopovers();
+              showDetailFolderMenu = next;
+            }}
+          >
+            {t.addFolderTagBtn}
+          </button>
+          {#if showDetailFolderMenu}
+            <div class="detail-folder-popover" role="menu" aria-label={t.itemFoldersLabel}>
+              {#if collections.length === 0}
+                <span class="detail-folder-empty">{t.noFoveaFoldersYet}</span>
+              {:else}
+                {#each collections as col (col.id)}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={detail.collection_ids.includes(col.id)}
+                    class="detail-folder-option"
+                    onclick={() => void toggleDetailCollection(col.id)}
+                  >
+                    <span class="sb-dot-inline" style:background={lacquerVar(col.color_tag)}></span>
+                    <span class="detail-folder-opt-name">{col.name}</span>
+                    {#if detail.collection_ids.includes(col.id)}
+                      <span class="detail-folder-check">✓</span>
+                    {/if}
+                  </button>
+                {/each}
+              {/if}
+            </div>
+          {/if}
         </div>
 
         <div class="preview-actions">
           <button type="button" class="primary-action" onclick={() => void openSelected()}>
             {detail.kind === "pdf" ? t.openPage(detail.unit_index + 1) : t.open}<span class="btn-hint" aria-hidden="true">↵</span>
           </button>
-          <button type="button" class="text-action" onclick={() => void copySelected()}>
-            {t.copyText}
-          </button>
-          <button type="button" class="text-action" onclick={() => void pinSelectedToBoard()}>
-            {t.pinToBoard}
-          </button>
-          <button type="button" class="text-action" onclick={() => void revealSelected()}>
-            {t.revealInFolder}
-          </button>
+          {#if !compactInspectorActions}
+            <button type="button" class="text-action" onclick={() => void copySelected()}>
+              {t.copyText}
+            </button>
+            <button type="button" class="text-action" onclick={() => void pinSelectedToBoard()}>
+              {t.pinToBoard}
+            </button>
+            <button type="button" class="text-action" onclick={() => void revealSelected()}>
+              {t.revealInFolder}
+            </button>
+          {:else}
+            {#if !ultraCompactActions}
+              <button type="button" class="text-action" onclick={() => void copySelected()}>
+                {t.copyText}
+              </button>
+            {/if}
+            <div class="more-actions-wrap">
+              <button
+                type="button"
+                class="more-actions-btn"
+                aria-label={t.moreActionsAria}
+                aria-expanded={showMoreActionsMenu}
+                onclick={() => {
+                  const next = !showMoreActionsMenu;
+                  closeAllPopovers();
+                  showMoreActionsMenu = next;
+                }}
+              >
+                ···
+              </button>
+              {#if showMoreActionsMenu}
+                <div class="more-actions-popover" role="menu" aria-label={t.moreActionsAria}>
+                  {#if ultraCompactActions}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="toolbar-pop-item"
+                      onclick={() => {
+                        showMoreActionsMenu = false;
+                        void copySelected();
+                      }}
+                    >
+                      {t.copyText}
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="toolbar-pop-item"
+                    onclick={() => {
+                      showMoreActionsMenu = false;
+                      void pinSelectedToBoard();
+                    }}
+                  >
+                    {t.pinToBoard}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="toolbar-pop-item"
+                    onclick={() => {
+                      showMoreActionsMenu = false;
+                      void revealSelected();
+                    }}
+                  >
+                    {t.revealInFolder}
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="empty-state">
@@ -2485,7 +2627,7 @@
           <div class="quicklook-head">
             <div class="quicklook-titles">
               <h2 class="quicklook-title">{basename(detail.rel_path)}</h2>
-              <span class="quicklook-path">{detail.rel_path} · {formatKindLabel(detail)}</span>
+              <span class="quicklook-path">{detail.rel_path}{#if detailMetaSuffix}{" · "}{detailMetaSuffix}{/if}</span>
             </div>
             <button
               type="button"
@@ -2570,9 +2712,10 @@
         class="footer-btn shortcuts-toggle-btn"
         aria-expanded={showShortcutsPopover}
         onclick={() => {
+          const next = !showShortcutsPopover;
+          closeAllPopovers();
           shortcutError = null;
-          showShortcutsPopover = !showShortcutsPopover;
-          if (!showShortcutsPopover) showShortcutEditor = false;
+          showShortcutsPopover = next;
         }}
       >
         {t.shortcutsBtn}
