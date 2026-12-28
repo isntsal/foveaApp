@@ -16,6 +16,15 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./styles.css" />
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem("fovea-landing-theme") === "charcoal") {
+            document.documentElement.setAttribute("data-theme", "charcoal");
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <header class="site-header" id="siteHeader">
@@ -58,7 +67,7 @@
           <div class="hero-head">
             <h1 class="hero-title">Encuentra cualquier captura, PDF o imagen al instante.</h1>
             <p class="hero-copy">
-              Búsqueda visual, lectura de texto OCR y Spatial Board 100% offline para Windows. Sin subir archivos y sin mover nada de tus carpetas.
+              Búsqueda visual, lectura de texto OCR y Tablero visual 100% offline para Windows. Sin subir archivos y sin mover nada de tus carpetas.
             </p>
             <div class="hero-cta-wrap">
               <a class="btn-primary" href="https://models.usefovea.app/Fovea_1.4.0_x64-setup.exe">
@@ -71,11 +80,11 @@
           <figure class="hero-stage">
             <img
               id="heroShowcaseImg"
-              src="./assets/showcase_spotlight_gallery.webp"
-              width="1024"
-              height="612"
+              src="./assets/hero_spotlight_gallery.webp"
+              width="2720"
+              height="1680"
               fetchpriority="high"
-              alt="Fovea Spotlight v1.4.0 en tema Galería con fotografía arquitectónica, código Rust, PDF escaneado y diagramas locales"
+              alt="Búsqueda híbrida activa en Fovea Spotlight v1.4.0 en tema Galería con coincidencias resaltadas en el inspector"
             />
           </figure>
         </div>
@@ -97,7 +106,7 @@
               </svg>
             </div>
 
-            <h2 class="think-headline">Think small.</h2>
+            <h2 class="think-headline">Menos ruido. Más foco.</h2>
 
             <div class="think-columns">
               <div class="think-col">
@@ -146,8 +155,8 @@
             <div class="gallery-frame">
               <img
                 src="./assets/showcase_spotlight_gallery.webp"
-                width="1024"
-                height="612"
+                width="2720"
+                height="1680"
                 loading="lazy"
                 data-slide="gallery"
                 class="active"
@@ -155,24 +164,24 @@
               />
               <img
                 src="./assets/showcase_spotlight_charcoal.webp"
-                width="1024"
-                height="612"
+                width="2720"
+                height="1680"
                 loading="lazy"
                 data-slide="charcoal"
                 alt="Fovea Spotlight en tema Charcoal inspeccionando código Rust con DirectML"
               />
               <img
                 src="./assets/showcase_spatial_board.webp"
-                width="1024"
-                height="612"
+                width="2720"
+                height="1680"
                 loading="lazy"
                 data-slide="board"
-                alt="Spatial Board de Fovea en tema Charcoal con ocho láminas visuales y técnicas"
+                alt="Tablero visual de Fovea en tema Charcoal con ocho láminas visuales y técnicas"
               />
               <img
                 src="./assets/showcase_paper_ocr.webp"
-                width="1024"
-                height="612"
+                width="2720"
+                height="1680"
                 loading="lazy"
                 data-slide="paper"
                 alt="Fovea en tema Papel mostrando lectura OCR de un documento PDF escaneado"
@@ -214,7 +223,7 @@
             </div>
             <div class="spec-cell">
               <span class="spec-value">96.3%</span>
-              <span class="spec-label">Recuperación OCR en PDFs escaneados</span>
+              <span class="spec-label">Precisión OCR en capturas y PDFs</span>
               <span class="spec-detail">PP-OCRv6 Small en mosaicos de 960 px con soporte completo de tildes.</span>
             </div>
             <div class="spec-cell">
@@ -238,11 +247,11 @@
             <div class="mcp-copy">
               <h2 class="section-title">Conecta tu índice local a Claude y Cursor por MCP</h2>
               <p class="section-lead">
-                Fovea expone un servidor MCP local en modo estricto de solo lectura mediante <code>memex-cli mcp-serve</code>, sin abrir puertos TCP ni bloquear SQLite.
+                Fovea incluye un servidor MCP local en modo estricto de solo lectura mediante <code>memex-cli mcp-serve</code> (compilable desde el repositorio con <code>cargo build --release -p memex-cli</code>), sin abrir puertos TCP ni bloquear SQLite.
               </p>
               <ul class="mcp-list">
                 <li>Busca capturas, planos y páginas de PDF desde tu asistente local.</li>
-                <li>Consulta carpetas, notas del Spatial Board y texto OCR íntegro.</li>
+                <li>Consulta carpetas, notas del Tablero visual y texto OCR íntegro.</li>
                 <li>Apagado automático del worker tras inactividad para mantener la RAM libre.</li>
               </ul>
               <a
@@ -263,7 +272,7 @@
               <pre><code id="mcpSnippet">{
   "mcpServers": {
     "fovea": {
-      "command": "C:\\Program Files\\Fovea\\memex-cli.exe",
+      "command": "C:\\Users\\TU_USUARIO\\AppData\\Local\\memex-dev\\target\\release\\memex-cli.exe",
       "args": ["mcp-serve"]
     }
   }
@@ -323,28 +332,41 @@
         window.addEventListener("scroll", onScroll, { passive: true });
         onScroll();
 
-        // Alternancia de tema Galería | Charcoal sincronizada con la captura del hero
+        // Alternancia de tema Galería | Charcoal con persistencia en localStorage
+        const THEME_KEY = "fovea-landing-theme";
         const themeBtns = document.querySelectorAll("[data-theme-set]");
         const heroImg = document.getElementById("heroShowcaseImg");
-        function setTheme(theme) {
-          if (theme === "charcoal") {
+        function setTheme(theme, persist = true) {
+          const next = theme === "charcoal" ? "charcoal" : "gallery";
+          if (next === "charcoal") {
             document.documentElement.setAttribute("data-theme", "charcoal");
-            heroImg.src = "./assets/showcase_spotlight_charcoal.webp";
-            heroImg.alt = "Fovea Spotlight v1.4.0 en tema Charcoal inspeccionando código Rust con DirectML y referencias locales";
+            heroImg.src = "./assets/hero_spotlight_charcoal.webp";
+            heroImg.alt = "Búsqueda híbrida activa en Fovea Spotlight v1.4.0 en tema Charcoal inspeccionando código Rust con DirectML";
           } else {
             document.documentElement.removeAttribute("data-theme");
-            heroImg.src = "./assets/showcase_spotlight_gallery.webp";
-            heroImg.alt = "Fovea Spotlight v1.4.0 en tema Galería con fotografía arquitectónica, código Rust, PDF escaneado y diagramas locales";
+            heroImg.src = "./assets/hero_spotlight_gallery.webp";
+            heroImg.alt = "Búsqueda híbrida activa en Fovea Spotlight v1.4.0 en tema Galería con coincidencias resaltadas en el inspector";
           }
           themeBtns.forEach((b) => {
-            b.setAttribute("aria-pressed", String(b.dataset.themeSet === theme));
+            b.setAttribute("aria-pressed", String(b.dataset.themeSet === next));
           });
+          if (persist) {
+            try {
+              localStorage.setItem(THEME_KEY, next);
+            } catch (e) {}
+          }
         }
+        try {
+          const saved = localStorage.getItem(THEME_KEY);
+          if (saved === "charcoal" || saved === "gallery") {
+            setTheme(saved, false);
+          }
+        } catch (e) {}
         themeBtns.forEach((b) => {
-          b.addEventListener("click", () => setTheme(b.dataset.themeSet));
+          b.addEventListener("click", () => setTheme(b.dataset.themeSet, true));
         });
 
-        // Selector de galería de producto (4 vistas reales)
+        // Selector de galería de producto (4 vistas reales distintas del Hero)
         const viewBtns = document.querySelectorAll("[data-view]");
         const slides = document.querySelectorAll("[data-slide]");
         const galleryTitle = document.getElementById("galleryTitle");
@@ -359,7 +381,7 @@
             desc: "Controles monocromáticos en blanco roto suave sobre capas oscuras para revisar código, diagramas y fotografía sin fatiga visual.",
           },
           board: {
-            title: "Spatial Board en WebGL2",
+            title: "Tablero visual en WebGL2",
             desc: "Organiza capturas, planos y notas en un lienzo infinito a 60 FPS con índice espacial R-Tree y exportación limpia a Markdown.",
           },
           paper: {

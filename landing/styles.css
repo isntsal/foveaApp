@@ -437,7 +437,7 @@ img {
 .gallery-frame {
   position: relative;
   width: 100%;
-  aspect-ratio: 1024 / 612;
+  aspect-ratio: 2720 / 1680;
   background: var(--surface-tint);
   overflow: hidden;
 }
