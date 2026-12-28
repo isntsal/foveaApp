@@ -334,7 +334,10 @@
   </header>
 
   <main class="setup-main">
-    <section class="setup-panel" aria-label="First-run local model setup">
+    <section
+      class={["setup-panel", step === "screenshots" && "setup-panel-compact"]}
+      aria-label="First-run local model setup"
+    >
       {#if step === "screenshots" && detectedScreenshotsDir}
         <div class="setup-intro">
           <h1 class="setup-title">{t.setupScreenshotsTitle}</h1>
@@ -361,7 +364,7 @@
           </button>
           <button
             type="button"
-            class="secondary-action"
+            class="quiet-action"
             disabled={watchingScreenshots}
             onclick={handleSkipScreenshots}
           >
@@ -384,19 +387,32 @@
         </div>
       </div>
 
-      <div class="manifest-list" role="table" aria-label="Model artifacts">
-        {#each files as f (f.filename)}
-          <div class="manifest-row" role="row">
-            <div class="row-primary" role="cell">
-              <span class="row-name">{f.filename}</span>
-              <span class="row-role">{localizeModelRole(f.id, f.role, lang)}</span>
+      <div class="manifest-list" role="table" aria-label="Model artifacts" aria-busy={files.length === 0 && !errorMessage}>
+        {#if files.length === 0 && !errorMessage}
+          {#each [0, 1, 2, 3, 4, 5] as s (s)}
+            <div class="manifest-row manifest-row-skeleton" role="row">
+              <div class="row-primary" role="cell">
+                <div class="skeleton-block skeleton-line row-skel-name"></div>
+                <div class="skeleton-block skeleton-line row-skel-role"></div>
+              </div>
+              <div class="skeleton-block skeleton-line row-skel-size" role="cell"></div>
+              <div class="skeleton-block skeleton-line row-skel-state" role="cell"></div>
             </div>
-            <span class="row-size" role="cell">{formatMb(f.size_bytes)}</span>
-            <span class={["row-state", f.verified && "verified"]} role="cell">
-              {fileStatusLabel(f)}
-            </span>
-          </div>
-        {/each}
+          {/each}
+        {:else}
+          {#each files as f (f.filename)}
+            <div class="manifest-row" role="row">
+              <div class="row-primary" role="cell">
+                <span class="row-name">{f.filename}</span>
+                <span class="row-role">{localizeModelRole(f.id, f.role, lang)}</span>
+              </div>
+              <span class="row-size" role="cell">{formatMb(f.size_bytes)}</span>
+              <span class={["row-state", f.verified && "verified"]} role="cell">
+                {fileStatusLabel(f)}
+              </span>
+            </div>
+          {/each}
+        {/if}
       </div>
 
       {#if errorMessage}
@@ -443,7 +459,7 @@
   </main>
 
   <footer class="setup-footer">
-    <span>{t.setupFooter}</span>
+    <span>{step === "screenshots" ? t.zeroLockInShort : t.setupFooter}</span>
     <div class="footer-controls">
       <div class="lang-toggle" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
         <button type="button" class="lang-btn" aria-pressed={lang === "en"} onclick={() => setLang("en")}>EN</button>

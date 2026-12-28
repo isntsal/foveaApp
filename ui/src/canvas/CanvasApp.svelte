@@ -235,6 +235,7 @@
   let pickingFiles = $state(false);
   let isDraggingOver = $state(false);
   let showDiagnostics = $state(false);
+  let boardLoaded = $state(false);
   let progress = $state<IndexingProgress | null>(null);
   let pendingCenterInsert = false;
   let knownCardIds = new Set<number>();
@@ -466,6 +467,7 @@
     } else {
       engine?.setCards(cards, fitView || (prevCount === 0 && cards.length > 0));
     }
+    boardLoaded = true;
   }
 
   async function importToBoard(paths: string[]) {
@@ -1015,8 +1017,10 @@
         ];
         activeBoardId = 1;
         created.setCards(stressFixture.cards, true);
+        boardLoaded = true;
       } else {
         await Promise.all([loadBoard(route.boardId, true), refreshCollections()]);
+        boardLoaded = true;
         unlistenBoard = await events.boardUpdatedEvent.listen((ev) => {
           if (activeBoardId === null || ev.payload.board_id === activeBoardId) {
             void loadBoard(ev.payload.board_id, false);
@@ -1266,6 +1270,9 @@
                   {/if}
                 </div>
               {/if}
+              {#if (boards.length > 1 && activeBoard) || activeBoard}
+                <div class="menu-divider"></div>
+              {/if}
               {#if boards.length > 1 && activeBoard}
                 <button
                   type="button"
@@ -1274,6 +1281,8 @@
                   onclick={() => {
                     showBoardMenu = false;
                     showFolderPickerInMenu = false;
+                    showShortcutsPopover = false;
+                    engine?.selectCard(null);
                     showMergeBoardsModal = true;
                   }}
                 >
@@ -1295,6 +1304,7 @@
                 </button>
               {/if}
               {#if boards.length > 1 && activeBoard}
+                <div class="menu-divider"></div>
                 <button
                   type="button"
                   role="menuitem"
@@ -1353,7 +1363,15 @@
       <button type="button" class="zoom-btn" onclick={() => engine?.fitToBounds()}>{t.fitBtn}</button>
     </div>
 
-    {#if telemetry.totalCards === 0 && !telemetry.destroyed}
+    {#if !boardLoaded && !telemetry.destroyed}
+      <div class="canvas-loading" aria-busy="true" aria-label={t.loadingLabel}>
+        <div class="canvas-loading-grid">
+          {#each [0, 1, 2, 3, 4, 5] as s (s)}
+            <div class="skeleton-block canvas-loading-card"></div>
+          {/each}
+        </div>
+      </div>
+    {:else if telemetry.totalCards === 0 && !telemetry.destroyed}
       <div class="canvas-empty">
         <div class="canvas-empty-hero">
           <h2>{t.boardEmptyTitle}</h2>
@@ -1463,7 +1481,14 @@
         type="button"
         class="footer-btn shortcuts-toggle-btn"
         aria-expanded={showShortcutsPopover}
-        onclick={() => (showShortcutsPopover = !showShortcutsPopover)}
+        onclick={() => {
+          const next = !showShortcutsPopover;
+          if (next) {
+            showBoardMenu = false;
+            showFolderPickerInMenu = false;
+          }
+          showShortcutsPopover = next;
+        }}
       >
         {t.shortcutsBtn}
       </button>

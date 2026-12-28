@@ -243,4 +243,46 @@ kbd.keycap {
   .theme-select {
     transition: none;
   }
+
+  .skeleton-block::after {
+    animation: none;
+    display: none;
+  }
+}
+
+/* Shared restrained skeleton loading pattern */
+.skeleton-block {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface-tint);
+  border-radius: var(--radius-sm);
+}
+
+.skeleton-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--bg-surface) 50%,
+    transparent 100%
+  );
+  opacity: 0.45;
+  animation: fovea-shimmer 1.35s var(--ease-out) infinite;
+}
+
+.skeleton-line {
+  height: 14px;
+  border-radius: var(--radius-sm);
+}
+
+@keyframes fovea-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
 }

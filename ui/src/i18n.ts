@@ -372,6 +372,11 @@ export const STRINGS = {
     activeFolderExport: "Export…",
     mergeDialogNeedTwoFolders: "Create at least two folders to merge.",
     mergeDialogNeedTwoBoards: "Create at least two boards to merge.",
+    moreActionsAria: "More actions",
+    addMenuAria: "Add options",
+    cardStatusIndexing: "Indexing…",
+    cardStatusNoPreview: "No preview",
+    loadingLabel: "Loading…",
   },
 
   es: {
@@ -724,6 +729,11 @@ export const STRINGS = {
     activeFolderExport: "Exportar…",
     mergeDialogNeedTwoFolders: "Crea al menos dos carpetas para fusionar.",
     mergeDialogNeedTwoBoards: "Crea al menos dos tableros para fusionar.",
+    moreActionsAria: "Más acciones",
+    addMenuAria: "Opciones para añadir",
+    cardStatusIndexing: "Indexando…",
+    cardStatusNoPreview: "Sin vista previa",
+    loadingLabel: "Cargando…",
   },
 } as const;
 

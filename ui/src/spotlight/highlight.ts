@@ -114,3 +114,50 @@ export function classifyMatchSignal(hit: {
   if (hasVec) return "visual";
   return "index";
 }
+
+export type CardExceptionIndicator =
+  | { kind: "page"; label: string }
+  | { kind: "pending" }
+  | { kind: "missing_preview" };
+
+export function formatDetailMetaSuffix(item: {
+  kind: "image" | "pdf" | "text";
+  unit_index: number;
+  page_count?: number | null;
+  width?: number | null;
+  height?: number | null;
+}): string | null {
+  if (item.kind === "pdf") {
+    return item.page_count
+      ? `p. ${item.unit_index + 1}/${item.page_count}`
+      : `p. ${item.unit_index + 1}`;
+  }
+  if (item.kind === "image" && item.width && item.height) {
+    return `${item.width} × ${item.height}`;
+  }
+  return null;
+}
+
+export function getCardExceptionIndicator(
+  hit: {
+    kind: "image" | "pdf" | "text";
+    unit_index: number;
+    thumb_key: string | null;
+    rel_path: string;
+  },
+  activeIndexingFile: string | null,
+): CardExceptionIndicator | null {
+  if (activeIndexingFile) {
+    const base = hit.rel_path.split(/[\\/]/).filter(Boolean).pop() ?? hit.rel_path;
+    if (base === activeIndexingFile) {
+      return { kind: "pending" };
+    }
+  }
+  if (hit.kind === "pdf") {
+    return { kind: "page", label: `p. ${hit.unit_index + 1}` };
+  }
+  if (hit.kind === "image" && !hit.thumb_key) {
+    return { kind: "missing_preview" };
+  }
+  return null;
+}
