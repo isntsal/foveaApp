@@ -1,20 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fovea — Local-First Visual Memory for Windows</title>
+    <title>Fovea · Memoria visual y búsqueda OCR local para Windows</title>
     <meta
       name="description"
-      content="Find any screenshot, diagram, scanned PDF, or note in under 10 ms. 100% offline on Windows 10 & 11 with zero cloud uploads and zero file lock-in."
+      content="Encuentra cualquier captura, diagrama, PDF escaneado o nota en menos de 10 ms. 100 % offline para Windows 10 y 11, 7,7 MB en bandeja y cero archivos en la nube."
     />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <header class="site-header">
+    <header class="site-header" id="siteHeader">
       <div class="container header-inner">
-        <a class="brand" href="#top">
+        <a class="brand" href="#inicio">
           <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path
               d="M2.5 12C5.2 6.8 8.6 4.8 12 4.8C15.4 4.8 18.8 6.8 21.5 12C18.8 17.2 15.4 19.2 12 19.2C8.6 19.2 5.2 17.2 2.5 12Z"
@@ -27,107 +33,428 @@
           <span class="brand-name">Fovea</span>
         </a>
 
-        <nav class="header-nav" aria-label="Primary">
-          <a href="#features">Capabilities</a>
-          <a href="#benchmarks">Benchmarks</a>
-          <a href="https://github.com/isntsal/foveaApp" target="_blank" rel="noopener">GitHub</a>
-          <button type="button" class="theme-toggle" id="themeToggle">Galería</button>
-          <a class="btn-primary btn-sm" href="#download">Download v1.4</a>
+        <nav class="header-nav" aria-label="Principal">
+          <div class="nav-links">
+            <a class="nav-link" href="#filosofia">Filosofía</a>
+            <a class="nav-link" href="#galeria">Galería</a>
+            <a class="nav-link" href="#metricas">Métricas</a>
+            <a class="nav-link" href="#mcp">MCP local</a>
+            <a class="nav-link" href="https://github.com/isntsal/foveaApp" target="_blank" rel="noopener">GitHub</a>
+          </div>
+
+          <div class="header-controls">
+            <div class="segmented" role="group" aria-label="Tema de la página">
+              <button type="button" class="seg-btn" data-theme-set="gallery" aria-pressed="true">Galería</button>
+              <button type="button" class="seg-btn" data-theme-set="charcoal" aria-pressed="false">Charcoal</button>
+            </div>
+            <a class="btn-primary btn-header" href="#descargar">Descargar v1.4</a>
+          </div>
         </nav>
       </div>
     </header>
 
-    <main id="top">
+    <main id="inicio">
+      <!-- ACTO 1: Hero monumental centrado (sin repetir "Think small.") -->
       <section class="hero">
-        <div class="container hero-grid">
-          <div class="hero-copy">
-            <h1>Find any screenshot, diagram, or scanned PDF in under 10 ms.</h1>
-            <p class="hero-lead">
-              Local-first multimodal search, high-resolution OCR, and a WebGL2 spatial board for Windows 10 &amp; 11.
-              Bilingual EN/ES retrieval — 100% offline, free, and without moving or locking a single file.
+        <div class="container">
+          <div class="hero-head">
+            <h1 class="hero-title">Encuentra cualquier captura, PDF o imagen al instante.</h1>
+            <p class="hero-copy">
+              Búsqueda visual bilingüe, OCR de alta resolución y tablero espacial 100 % offline para Windows. Solo 7,7 MB en bandeja y cero archivos en la nube.
             </p>
-            <div class="hero-actions">
-              <a class="btn-primary" href="#download">Download v1.4.0 for Windows</a>
-              <span class="hero-meta">Free &amp; Apache-2.0 · Zero telemetry · 0 cloud uploads</span>
+            <div class="hero-cta-wrap">
+              <a class="btn-primary" href="https://models.usefovea.app/Fovea_1.4.0_x64-setup.exe">
+                Descargar para Windows (v1.4.0)
+              </a>
+              <span class="hero-meta">Gratis · Windows 10 y 11 x64 · 25,5 MB · Licencia Apache-2.0</span>
             </div>
           </div>
 
-          <figure class="hero-plate">
-            <img src="./assets/spotlight_gallery.png" alt="Fovea Spotlight instant search interface in Galería architectural light theme" />
-            <figcaption>Fovea Spotlight · Galería theme · Monochrome v1.4</figcaption>
+          <figure class="hero-stage">
+            <img
+              id="heroShowcaseImg"
+              src="./assets/showcase_spotlight_gallery.webp"
+              width="1024"
+              height="612"
+              fetchpriority="high"
+              alt="Interfaz Fovea Spotlight en tema Galería mostrando fotografía arquitectónica, código Rust, PDF escaneado y diagramas locales"
+            />
           </figure>
         </div>
       </section>
 
-      <section id="benchmarks" class="metrics-band">
-        <div class="container metrics-grid">
-          <div class="metric-cell">
-            <span class="metric-value">&lt; 10 ms</span>
-            <span class="metric-label">Hybrid search (100,000 units)</span>
+      <!-- ACTO 2: Homenaje "Think small." en cuadrícula HTML/CSS 5x3 real -->
+      <section id="filosofia" class="section-band section-surface">
+        <div class="container">
+          <div class="think-head">
+            <div>
+              <h2 class="think-title">Think small.</h2>
+              <p class="section-lead">
+                En medio de aplicaciones infladas, nubes obligatorias y suscripciones perpetuas, Fovea se enfoca en una sola cosa: encontrar tus archivos locales al instante y desaparecer de tu RAM.
+              </p>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Modo de enfoque óptico">
+              <button type="button" class="seg-btn" data-lens="center" aria-pressed="true">Enfocar señal</button>
+              <button type="button" class="seg-btn" data-lens="cruiser" aria-pressed="false">Concepto visual</button>
+              <button type="button" class="seg-btn" data-lens="all" aria-pressed="false">Vista completa</button>
+            </div>
           </div>
-          <div class="metric-cell">
-            <span class="metric-value">7.7 MB</span>
-            <span class="metric-label">Private RAM hibernated in tray</span>
+
+          <div class="contact-sheet-wrap">
+            <div class="contact-sheet" id="contactSheet" data-focus="center">
+              <!-- Fila 1 -->
+              <div class="cs-plate cs-tone-ochre">
+                <img class="cs-bg" src="./assets/retro_cruiser.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Nube Total 5000</span>
+                  <span class="cs-retro-sub">Sube todo tu disco hoy</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-graphic-cobalt">
+                <div class="cs-copy">
+                  <span class="cs-retro-title-sans">SUITE DELUXE XL</span>
+                  <div>
+                    <div class="cs-stripe-bar"></div>
+                    <span class="cs-retro-sub">420 MB de instalador</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-tone-crimson" data-role="cruiser">
+                <img class="cs-bg" src="./assets/retro_cruiser.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Cromo y Ruido</span>
+                  <span class="cs-retro-sub">Edición Especial 1958</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-graphic-sunburst cs-hide-tablet">
+                <div class="cs-copy">
+                  <span class="cs-retro-title-sans">PLAN ORO MENSUAL</span>
+                  <span class="cs-retro-sub">Renovación automática</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-tone-desert cs-hide-tablet">
+                <img class="cs-bg" src="./assets/retro_convertible.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Bóveda Propietaria</span>
+                  <span class="cs-retro-sub">Duplica tus carpetas</span>
+                </div>
+              </div>
+
+              <!-- Fila 2 (Centro exacto: celda #8) -->
+              <div class="cs-plate cs-tone-emerald">
+                <img class="cs-bg" src="./assets/retro_convertible.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Sync Perpetuo</span>
+                  <span class="cs-retro-sub">2 GB de RAM en reposo</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-graphic-cardinal cs-hide-tablet">
+                <div class="cs-copy">
+                  <span class="cs-retro-title-sans">CUENTA REQUERIDA</span>
+                  <div>
+                    <div class="cs-stripe-bar"></div>
+                    <span class="cs-retro-sub">Inicia sesión para abrir</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- CELDA CENTRAL: Homenaje tipográfico puro "Think small." -->
+              <div class="cs-plate cs-center-plate" data-role="center">
+                <div class="cs-center-field">
+                  <svg class="cs-center-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="M2.5 12C5.2 6.8 8.6 4.8 12 4.8C15.4 4.8 18.8 6.8 21.5 12C18.8 17.2 15.4 19.2 12 19.2C8.6 19.2 5.2 17.2 2.5 12Z"
+                      stroke="currentColor"
+                      stroke-width="2.2"
+                      stroke-linejoin="round"
+                    />
+                    <circle cx="12" cy="12" r="3.6" fill="currentColor" />
+                  </svg>
+                </div>
+                <div class="cs-center-bottom">
+                  <p class="cs-center-headline">Think small.</p>
+                  <div class="cs-center-cols">
+                    <span>7,7 MB en reposo.</span>
+                    <span>&lt; 10 ms locales.</span>
+                    <span>0 bytes en nube.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-tone-cobalt">
+                <img class="cs-bg" src="./assets/retro_cruiser.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Telemetría 24/7</span>
+                  <span class="cs-retro-sub">Análisis en servidores</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-graphic-ochre cs-hide-tablet">
+                <div class="cs-copy">
+                  <span class="cs-retro-title-sans">ELECTRON TURBO</span>
+                  <div>
+                    <div class="cs-stripe-bar"></div>
+                    <span class="cs-retro-sub">6 procesos de fondo</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Fila 3 -->
+              <div class="cs-plate cs-graphic-forest cs-hide-tablet">
+                <div class="cs-copy">
+                  <span class="cs-retro-title-sans">IA EN LA NUBE MAX</span>
+                  <span class="cs-retro-sub">Créditos por consulta</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-tone-plum">
+                <img class="cs-bg" src="./assets/retro_convertible.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Catálogo Cerrado</span>
+                  <span class="cs-retro-sub">Exportación bloqueada</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-tone-desert">
+                <img class="cs-bg" src="./assets/retro_convertible.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Horizonte Turquesa</span>
+                  <span class="cs-retro-sub">Búsqueda visual pura</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-graphic-cobalt cs-hide-tablet">
+                <div class="cs-copy">
+                  <span class="cs-retro-title-sans">PARCHE DIARIO</span>
+                  <span class="cs-retro-sub">Reinicia para buscar</span>
+                </div>
+              </div>
+
+              <div class="cs-plate cs-tone-emerald">
+                <img class="cs-bg" src="./assets/retro_cruiser.webp" width="480" height="360" loading="lazy" alt="" aria-hidden="true" />
+                <div class="cs-wash"></div>
+                <div class="cs-copy">
+                  <span class="cs-retro-title">Archivos Dispersos</span>
+                  <span class="cs-retro-sub">Sin orden ni contexto</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="lens-readout" id="lensReadout">
+              <span><strong>Consulta activa:</strong> "Think small" · Coincidencia léxica FTS5 + foco monocromático</span>
+              <span class="tabular">Latencia local: 1,2 ms · 0 bytes enviados a internet</span>
+            </div>
           </div>
-          <div class="metric-cell">
-            <span class="metric-value">96.3%</span>
-            <span class="metric-label">OCR recall incl. scanned PDFs</span>
-          </div>
-          <div class="metric-cell">
-            <span class="metric-value">90.7% R@5</span>
-            <span class="metric-label">Bilingual EN/ES visual recall (74.3% R@1)</span>
+
+          <div class="manifesto-grid">
+            <div class="manifesto-col">
+              <h3>Huella mínima en reposo</h3>
+              <p>
+                Fovea espera en silencio en la bandeja de Windows con 7,7 MB de memoria privada. El proceso de IA se apaga automáticamente tras 60 segundos sin uso para liberar tu GPU y tu batería.
+              </p>
+            </div>
+            <div class="manifesto-col">
+              <h3>Tus archivos siguen en su sitio</h3>
+              <p>
+                Indexación directa sobre NTFS bajo diseño Zero-Lock-In. Ninguna captura, plano ni PDF se mueve, duplica ni encierra en formatos propietarios. Si desinstalas Fovea, todo permanece idéntico.
+              </p>
+            </div>
+            <div class="manifesto-col">
+              <h3>Precisión real sin conexión</h3>
+              <p>
+                Combina SigLIP 2 bilingüe (EN/ES), PP-OCRv6 Small en mosaicos de alta resolución y SQLite WAL con fusión RRF. Aceleración DirectML en GPU con respaldo automático a CPU AVX2.
+              </p>
+            </div>
           </div>
         </div>
       </section>
 
-      <section id="features" class="features">
-        <div class="container feature-stack">
-          <article class="feature-row">
-            <div class="feature-copy">
-              <h2>Instant bilingual hybrid recall (EN / ES)</h2>
-              <p>
-                Combines distilled SigLIP 2 semantic embeddings (64.5k EN/ES BPE) with PP-OCRv6 Small
-                and SQLite FTS5 BM25 through Reciprocal Rank Fusion. Search screenshots, scanned PDFs,
-                or expose your local index read-only to Claude Desktop &amp; Cursor via MCP.
+      <!-- ACTO 3: Galería renovada interactiva (4 vistas curadas de Fovea v1.4) -->
+      <section id="galeria" class="section-band">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Diseñado para ver y encontrar sin ruido</h2>
+              <p class="section-lead">
+                Fotografía, capturas de código, diagramas técnicos y documentos escaneados conviven en una interfaz monocromática que respeta al 100 % el color real de tu trabajo.
               </p>
             </div>
-            <figure class="feature-plate">
-              <img src="./assets/spotlight_charcoal.png" alt="Fovea Spotlight interface in Charcoal dark theme" />
-              <figcaption>Charcoal theme · Instant Alt+Space Spotlight &amp; Fovea folders</figcaption>
-            </figure>
-          </article>
 
-          <article class="feature-row feature-row-reverse">
-            <div class="feature-copy">
-              <h2>Spatial board built on WebGL2</h2>
-              <p>
-                Pin visual references onto an infinite board powered by PixiJS v8 and an R-Tree spatial index.
-                Three semantic LOD tiers keep texture memory capped strictly under 128 MB VRAM and release the GPU context on close.
+            <div class="segmented" role="group" aria-label="Vista del producto">
+              <button type="button" class="seg-btn" data-view="gallery" aria-pressed="true">Galería</button>
+              <button type="button" class="seg-btn" data-view="charcoal" aria-pressed="false">Charcoal</button>
+              <button type="button" class="seg-btn" data-view="board" aria-pressed="false">Tablero espacial</button>
+              <button type="button" class="seg-btn" data-view="paper" aria-pressed="false">OCR en Papel</button>
+            </div>
+          </div>
+
+          <div class="gallery-stage">
+            <div class="gallery-frame">
+              <img
+                src="./assets/showcase_spotlight_gallery.webp"
+                width="1024"
+                height="612"
+                loading="lazy"
+                data-slide="gallery"
+                class="active"
+                alt="Fovea Spotlight en tema Galería con catálogo visual y técnico"
+              />
+              <img
+                src="./assets/showcase_spotlight_charcoal.webp"
+                width="1024"
+                height="612"
+                loading="lazy"
+                data-slide="charcoal"
+                alt="Fovea Spotlight en tema Charcoal inspeccionando captura de código Rust DirectML"
+              />
+              <img
+                src="./assets/showcase_spatial_board.webp"
+                width="1024"
+                height="612"
+                loading="lazy"
+                data-slide="board"
+                alt="Tablero Espacial WebGL2 de Fovea con ocho láminas visuales y técnicas"
+              />
+              <img
+                src="./assets/showcase_paper_ocr.webp"
+                width="1024"
+                height="612"
+                loading="lazy"
+                data-slide="paper"
+                alt="Fovea en tema Papel mostrando extracción OCR de un PDF técnico escaneado"
+              />
+            </div>
+
+            <div class="gallery-caption-row">
+              <span class="gallery-caption-title" id="galleryTitle">Spotlight en tema Galería</span>
+              <p class="gallery-caption-desc" id="galleryDesc">
+                Abre la búsqueda global con Alt+Space, filtra por carpetas de Fovea y previsualiza texto OCR y metadatos sin salir del teclado.
               </p>
             </div>
-            <figure class="feature-plate">
-              <img src="./assets/spatial_board_charcoal.png" alt="Fovea Spatial Board displaying cards on a WebGL2 dot-grid canvas" />
-              <figcaption>Zero file copying · Aspect-safe plates · Markdown export</figcaption>
-            </figure>
-          </article>
+          </div>
         </div>
       </section>
 
-      <section id="download" class="download-section">
-        <div class="container download-box">
-          <div>
-            <h2>Built for quiet speed on Windows 10 &amp; 11</h2>
-            <p>
-              Native x64 installer (25.5 MiB NSIS / 35.1 MiB MSI) with bundled VC++ runtime and zero weights inside.
-              SHA-256 verified local AI models (381.8 MiB) download once on first run from <code>models.usefovea.app</code> and run completely offline thereafter.
-            </p>
-          </div>
-          <div class="download-actions">
-            <div class="download-btn-row">
-              <a class="btn-primary" href="https://models.usefovea.app/Fovea_1.4.0_x64-setup.exe">Download NSIS (.exe)</a>
-              <a class="btn-secondary" href="https://models.usefovea.app/Fovea_1.4.0_x64_en-US.msi">Download MSI (.msi)</a>
+      <!-- ACTO 4: Métricas medidas + Servidor MCP local -->
+      <section id="metricas" class="section-band section-surface">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Números medidos en hardware real</h2>
+              <p class="section-lead">
+                Cada cifra corresponde a pruebas locales ejecutadas en Windows 11 x64 sobre el motor de producción v1.4.0.
+              </p>
             </div>
-            <span class="download-note">x64 · DirectML GPU + CPU AVX2 fallback · Zero telemetry</span>
+          </div>
+
+          <div class="spec-grid">
+            <div class="spec-cell">
+              <span class="spec-value">7,7 MB</span>
+              <span class="spec-label">RAM privada en bandeja</span>
+              <span class="spec-detail">Cero procesos de inferencia activos tras 60 s de inactividad.</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-value">&lt; 10 ms</span>
+              <span class="spec-label">Búsqueda híbrida en 100.000 unidades</span>
+              <span class="spec-detail">Fusión RRF sobre SQLite FTS5 BM25 y vectores HNSW INT8.</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-value">96,3 %</span>
+              <span class="spec-label">Recuperación OCR en PDFs escaneados</span>
+              <span class="spec-detail">PP-OCRv6 Small en mosaicos de 960 px con soporte completo de tildes.</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-value">74,3 % / 90,7 %</span>
+              <span class="spec-label">Recall visual bilingüe EN / ES</span>
+              <span class="spec-detail">R@1 y R@5 medidos con SigLIP 2 destilado (64,5k tokens BPE).</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-value">25,5 MB</span>
+              <span class="spec-label">Instalador nativo Rust + Tauri v2</span>
+              <span class="spec-detail">Incluye librerías VC++ Runtime locales para equipos Windows limpios.</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-value">0 bytes</span>
+              <span class="spec-label">Enviados a la nube</span>
+              <span class="spec-detail">Descarga única de modelos verificados por SHA-256 (381,8 MiB).</span>
+            </div>
+          </div>
+
+          <div id="mcp" class="mcp-split">
+            <div class="mcp-copy">
+              <h2 class="section-title">Conecta tu memoria local a Claude y Cursor</h2>
+              <p class="section-lead">
+                Fovea incluye un servidor MCP nativo por entrada estándar (<code>memex-cli mcp-serve</code>) en modo estricto de solo lectura, sin abrir puertos TCP ni bloquear la base de datos.
+              </p>
+              <ul class="mcp-list">
+                <li>Busca capturas, diagramas y páginas PDF desde tu asistente local.</li>
+                <li>Consulta carpetas, notas de tablero y texto OCR completo al instante.</li>
+                <li>Cierre automático del worker tras inactividad para mantener la RAM libre.</li>
+              </ul>
+              <a
+                class="text-link"
+                href="https://github.com/isntsal/foveaApp/blob/main/docs/MCP_SETUP.md"
+                target="_blank"
+                rel="noopener"
+              >
+                Leer guía completa de configuración MCP
+              </a>
+            </div>
+
+            <div class="code-panel">
+              <div class="code-panel-bar">
+                <span>claude_desktop_config.json</span>
+                <button type="button" class="copy-btn" id="copyMcpBtn">Copiar</button>
+              </div>
+              <pre><code id="mcpSnippet">{
+  "mcpServers": {
+    "fovea": {
+      "command": "C:\\Program Files\\Fovea\\memex-cli.exe",
+      "args": ["mcp-serve"]
+    }
+  }
+}</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ACTO 5: Cierre limpio de descarga -->
+      <section id="descargar" class="closing-band">
+        <div class="container closing-inner">
+          <svg class="closing-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path
+              d="M2.5 12C5.2 6.8 8.6 4.8 12 4.8C15.4 4.8 18.8 6.8 21.5 12C18.8 17.2 15.4 19.2 12 19.2C8.6 19.2 5.2 17.2 2.5 12Z"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linejoin="round"
+            />
+            <circle cx="12" cy="12" r="3.6" fill="currentColor" />
+          </svg>
+          <h2 class="closing-title">Conserva tus archivos. Encuentra todo.</h2>
+          <p class="closing-copy">
+            Descarga gratuita para Windows 10 y 11 x64. En el primer arranque descarga una sola vez los modelos verificados por SHA-256 desde models.usefovea.app y funciona 100 % sin conexión.
+          </p>
+          <a class="btn-primary" href="https://models.usefovea.app/Fovea_1.4.0_x64-setup.exe">
+            Descargar Fovea v1.4.0 (.exe · 25,5 MB)
+          </a>
+          <div class="closing-links">
+            <a class="text-link" href="https://models.usefovea.app/Fovea_1.4.0_x64_en-US.msi">Instalador Windows (.msi · 35,1 MB)</a>
+            <span>·</span>
+            <a class="text-link" href="https://github.com/isntsal/foveaApp/releases/tag/v1.4.0" target="_blank" rel="noopener">Notas y checksums SHA-256 en GitHub</a>
           </div>
         </div>
       </section>
@@ -135,24 +462,121 @@
 
     <footer class="site-footer">
       <div class="container footer-inner">
-        <span>Fovea v1.4.0 · usefovea.app</span>
-        <span>Apache-2.0 · Zero-Lock-In NTFS indexing · Local read-only MCP</span>
+        <span>Fovea v1.4.0 · Licencia Apache-2.0 · Indexación NTFS Zero-Lock-In</span>
+        <div class="footer-links">
+          <a href="https://github.com/isntsal/foveaApp" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/isntsal/foveaApp/releases/latest" target="_blank" rel="noopener">Descargas</a>
+          <a href="https://github.com/isntsal/foveaApp/blob/main/docs/MCP_SETUP.md" target="_blank" rel="noopener">Guía MCP</a>
+        </div>
       </div>
     </footer>
 
     <script>
-      const btn = document.getElementById("themeToggle");
-      let current = "gallery";
-      btn.addEventListener("click", () => {
-        current = current === "gallery" ? "charcoal" : "gallery";
-        if (current === "gallery") {
-          document.documentElement.removeAttribute("data-theme");
-          btn.textContent = "Galería";
-        } else {
-          document.documentElement.setAttribute("data-theme", "charcoal");
-          btn.textContent = "Charcoal";
+      (function () {
+        const header = document.getElementById("siteHeader");
+        const onScroll = () => {
+          header.classList.toggle("scrolled", window.scrollY > 12);
+        };
+        window.addEventListener("scroll", onScroll, { passive: true });
+        onScroll();
+
+        // Theme switcher (syncs hero preview image cleanly)
+        const themeBtns = document.querySelectorAll("[data-theme-set]");
+        const heroImg = document.getElementById("heroShowcaseImg");
+        function setTheme(theme) {
+          if (theme === "charcoal") {
+            document.documentElement.setAttribute("data-theme", "charcoal");
+            heroImg.src = "./assets/showcase_spotlight_charcoal.webp";
+            heroImg.alt = "Interfaz Fovea Spotlight en tema Charcoal mostrando código Rust DirectML y referencias locales";
+          } else {
+            document.documentElement.removeAttribute("data-theme");
+            heroImg.src = "./assets/showcase_spotlight_gallery.webp";
+            heroImg.alt = "Interfaz Fovea Spotlight en tema Galería mostrando fotografía arquitectónica, código Rust, PDF escaneado y diagramas locales";
+          }
+          themeBtns.forEach((b) => {
+            b.setAttribute("aria-pressed", String(b.dataset.themeSet === theme));
+          });
         }
-      });
+        themeBtns.forEach((b) => {
+          b.addEventListener("click", () => setTheme(b.dataset.themeSet));
+        });
+
+        // Interactive Act 2 Optical Focus on the 5x3 "Think small." homage grid
+        const sheet = document.getElementById("contactSheet");
+        const lensBtns = document.querySelectorAll("[data-lens]");
+        const lensReadout = document.getElementById("lensReadout");
+        const lensCopy = {
+          center: [
+            '<strong>Consulta activa:</strong> "Think small" · Coincidencia léxica FTS5 + foco monocromático',
+            "Latencia local: 1,2 ms · 0 bytes enviados a internet",
+          ],
+          cruiser: [
+            '<strong>Consulta visual:</strong> "auto clásico rojo en la costa" · Búsqueda SigLIP 2 sin texto coincidente',
+            "Similitud coseno local · Sin etiquetas manuales",
+          ],
+          all: [
+            "<strong>Plancha completa 5 × 3:</strong> 14 propuestas recargadas frente a una sola herramienta silenciosa y precisa",
+            "Fovea v1.4.0 · 7,7 MB en reposo",
+          ],
+        };
+        lensBtns.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const mode = btn.dataset.lens;
+            sheet.dataset.focus = mode;
+            lensBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+            const [left, right] = lensCopy[mode] || lensCopy.center;
+            lensReadout.innerHTML = `<span>${left}</span><span class="tabular">${right}</span>`;
+          });
+        });
+
+        // Interactive Act 3 Product Gallery (4 refined real captures)
+        const viewBtns = document.querySelectorAll("[data-view]");
+        const slides = document.querySelectorAll("[data-slide]");
+        const galleryTitle = document.getElementById("galleryTitle");
+        const galleryDesc = document.getElementById("galleryDesc");
+        const viewMeta = {
+          gallery: {
+            title: "Spotlight en tema Galería",
+            desc: "Abre la búsqueda global con Alt+Space, filtra por carpetas de Fovea y previsualiza texto OCR y metadatos sin salir del teclado.",
+          },
+          charcoal: {
+            title: "Cuarto oscuro en tema Charcoal",
+            desc: "Controles monocromáticos en blanco roto suave (#ECEFED) sobre capas oscuras para revisar código, planos y fotografía sin fatiga visual.",
+          },
+          board: {
+            title: "Tablero espacial WebGL2",
+            desc: "Organiza referencias en un lienzo infinito a 60 FPS con índice espacial R-Tree, notas adjuntas y exportación limpia a Markdown.",
+          },
+          paper: {
+            title: "Lectura OCR en tema Papel",
+            desc: "PP-OCRv6 Small indexa páginas completas de PDFs escaneados conservando tildes, tablas y números de página para abrir el original al instante.",
+          },
+        };
+        viewBtns.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const v = btn.dataset.view;
+            viewBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+            slides.forEach((img) => img.classList.toggle("active", img.dataset.slide === v));
+            galleryTitle.textContent = viewMeta[v].title;
+            galleryDesc.textContent = viewMeta[v].desc;
+          });
+        });
+
+        // Copy MCP JSON snippet
+        const copyBtn = document.getElementById("copyMcpBtn");
+        const mcpSnippet = document.getElementById("mcpSnippet");
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(mcpSnippet.textContent);
+            copyBtn.textContent = "Copiado";
+            setTimeout(() => {
+              copyBtn.textContent = "Copiar";
+            }, 1800);
+          } catch {
+            copyBtn.textContent = "Listo";
+          }
+        });
+      })();
     </script>
   </body>
 </html>
