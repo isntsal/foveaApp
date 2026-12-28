@@ -205,6 +205,20 @@ export const STRINGS = {
     setupCol2Body: "Original screenshots, PDFs, and notes stay untouched in place.",
     setupCol3Title: "Verified weights",
     setupCol3Body: "Every artifact passes streaming SHA-256 checks before activation.",
+    setupScreenshotsTitle: "Watch Windows Screenshots?",
+    setupScreenshotsSubtitle:
+      "Auto-index new screenshots in the background. Original files stay untouched in place.",
+    setupScreenshotsPathLabel: "Detected folder",
+    setupWatchScreenshots: "Watch Windows Screenshots",
+    setupWatchScreenshotsBusy: "Activating…",
+    setupNotNow: "Not now",
+    exportBoardMarkdownAction: "Export to Markdown…",
+    exportBoardMarkdownTitle: "Export spatial board to Markdown",
+    exportFolderMarkdown: "Export to Markdown…",
+    exportFolderMarkdownTitle: "Export Fovea folder to Markdown",
+    activeFolderMarkdown: "Markdown…",
+    exportedMarkdownToast: (n: number) =>
+      `Exported ${n} ${n === 1 ? "item" : "items"} to Markdown`,
 
     // Fase 3 editorial additions
     emptyCol1Title: "Add or paste",
@@ -542,6 +556,20 @@ export const STRINGS = {
     setupCol2Body: "Tus capturas, PDFs y notas originales permanecen intactos en su sitio.",
     setupCol3Title: "Pesos verificados",
     setupCol3Body: "Cada artefacto supera validación SHA-256 antes de activarse.",
+    setupScreenshotsTitle: "¿Vigilar capturas de Windows?",
+    setupScreenshotsSubtitle:
+      "Indexa nuevas capturas automáticamente en segundo plano. Los archivos originales no se mueven.",
+    setupScreenshotsPathLabel: "Carpeta detectada",
+    setupWatchScreenshots: "Vigilar capturas de Windows",
+    setupWatchScreenshotsBusy: "Activando…",
+    setupNotNow: "Ahora no",
+    exportBoardMarkdownAction: "Exportar a Markdown…",
+    exportBoardMarkdownTitle: "Exportar tablero espacial a Markdown",
+    exportFolderMarkdown: "Exportar a Markdown…",
+    exportFolderMarkdownTitle: "Exportar carpeta de Fovea a Markdown",
+    activeFolderMarkdown: "Markdown…",
+    exportedMarkdownToast: (n: number) =>
+      `Exportados ${n} ${n === 1 ? "elemento" : "elementos"} a Markdown`,
 
     // Fase 3 editorial additions
     emptyCol1Title: "Añadir o pegar",

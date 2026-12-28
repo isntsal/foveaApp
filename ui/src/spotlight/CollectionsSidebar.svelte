@@ -30,6 +30,7 @@
     onTransferFiles,
     onOpenCollectionInBoard,
     onOpenMergeModal,
+    onExportCollectionMarkdown,
     onExportCollection,
     onAssignAssetsByDrop,
     onDropFolderOnFolder,
@@ -59,6 +60,7 @@
     onTransferFiles: (id: number) => void;
     onOpenCollectionInBoard: (id: number) => void;
     onOpenMergeModal: (sourceId: number, targetId?: number | null) => void;
+    onExportCollectionMarkdown: (id: number) => void;
     onExportCollection: (id: number) => void;
     onAssignAssetsByDrop: (collectionId: number, assetIds: number[]) => void;
     onDropFolderOnFolder: (sourceId: number, targetId: number) => void;
@@ -452,6 +454,17 @@
                     {t.mergeIntoFolder}
                   </button>
                 {/if}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="col-pop-item"
+                  onclick={() => {
+                    menuCollectionId = null;
+                    onExportCollectionMarkdown(col.id);
+                  }}
+                >
+                  {t.exportFolderMarkdown}
+                </button>
                 <button
                   type="button"
                   role="menuitem"

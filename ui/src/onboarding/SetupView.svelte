@@ -41,6 +41,71 @@
   let currentFile = $state<string | null>(null);
   let currentStage = $state("Ready to download");
   let errorMessage = $state<string | null>(null);
+  let step = $state<"models" | "screenshots">("models");
+  let detectedScreenshotsDir = $state<string | null>(null);
+  let watchingScreenshots = $state(false);
+  let checkedScreenshots = false;
+
+  function normalizeFolderKey(p: string): string {
+    return p.trim().replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+  }
+
+  async function proceedAfterModelsReady() {
+    if (checkedScreenshots) return;
+    checkedScreenshots = true;
+    if (!isTauri) {
+      onReady?.();
+      return;
+    }
+    try {
+      const dirRes = await commands.detectDefaultScreenshotsDir();
+      if (!dirRes) {
+        onReady?.();
+        return;
+      }
+      const statusRes = await commands.getAppStatus();
+      if (statusRes.status === "ok") {
+        const targetKey = normalizeFolderKey(dirRes);
+        const alreadyWatched = statusRes.data.watched_roots.some(
+          (r) => r.enabled && normalizeFolderKey(r.path) === targetKey,
+        );
+        if (alreadyWatched) {
+          onReady?.();
+          return;
+        }
+      }
+      detectedScreenshotsDir = dirRes;
+      step = "screenshots";
+    } catch {
+      onReady?.();
+    }
+  }
+
+  async function handleWatchScreenshots() {
+    if (!detectedScreenshotsDir || watchingScreenshots) return;
+    errorMessage = null;
+    if (!isTauri) {
+      onReady?.();
+      return;
+    }
+    watchingScreenshots = true;
+    try {
+      const res = await commands.addWatchedFolder(detectedScreenshotsDir);
+      if (res.status === "ok") {
+        onReady?.();
+      } else {
+        errorMessage = res.error;
+        watchingScreenshots = false;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+      watchingScreenshots = false;
+    }
+  }
+
+  function handleSkipScreenshots() {
+    onReady?.();
+  }
 
   function formatMb(bytes: number): string {
     if (bytes < 1024 * 1024) {
@@ -143,7 +208,7 @@
       if (res.data.ready) {
         completed = true;
         currentStage = "Ready";
-        onReady?.();
+        await proceedAfterModelsReady();
       }
     } else {
       errorMessage = res.error;
@@ -218,10 +283,17 @@
     setTheme(loadSavedTheme(), false);
 
     if (!isTauri) {
+      const sp = new URLSearchParams(window.location.search);
       const qTheme = parsePreviewThemeParam(window.location.search);
       if (qTheme) setTheme(qTheme, false);
-      const qLang = new URLSearchParams(window.location.search).get("lang");
+      const qLang = sp.get("lang");
       if (qLang === "en" || qLang === "es") setLang(qLang);
+      if (sp.get("step") === "screenshots") {
+        detectedScreenshotsDir = "C:\\Users\\demo\\Pictures\\Screenshots";
+        step = "screenshots";
+        completed = true;
+        return;
+      }
     }
 
     void refreshStatus();
@@ -263,6 +335,40 @@
 
   <main class="setup-main">
     <section class="setup-panel" aria-label="First-run local model setup">
+      {#if step === "screenshots" && detectedScreenshotsDir}
+        <div class="setup-intro">
+          <h1 class="setup-title">{t.setupScreenshotsTitle}</h1>
+          <p class="setup-subtitle">{t.setupScreenshotsSubtitle}</p>
+        </div>
+
+        <div class="screenshots-path-block">
+          <span class="screenshots-path-label">{t.setupScreenshotsPathLabel}</span>
+          <span class="screenshots-path-value">{detectedScreenshotsDir}</span>
+        </div>
+
+        {#if errorMessage}
+          <p class="setup-error">{errorMessage}</p>
+        {/if}
+
+        <div class="setup-actions screenshots-actions">
+          <button
+            type="button"
+            class="primary-action"
+            disabled={watchingScreenshots}
+            onclick={() => void handleWatchScreenshots()}
+          >
+            {watchingScreenshots ? t.setupWatchScreenshotsBusy : t.setupWatchScreenshots}
+          </button>
+          <button
+            type="button"
+            class="secondary-action"
+            disabled={watchingScreenshots}
+            onclick={handleSkipScreenshots}
+          >
+            {t.setupNotNow}
+          </button>
+        </div>
+      {:else}
       <div class="setup-intro">
         <h1 class="setup-title">{t.setupTitle}</h1>
         <p class="setup-subtitle">{t.setupSubtitle}</p>
@@ -299,7 +405,7 @@
 
       <div class="setup-actions">
         {#if completed}
-          <button type="button" class="primary-action" onclick={() => onReady?.()}>
+          <button type="button" class="primary-action" onclick={() => void proceedAfterModelsReady()}>
             {t.setupOpenFovea}
           </button>
         {:else if active}
@@ -332,6 +438,7 @@
           <p class="pillar-body">{t.setupCol3Body}</p>
         </div>
       </div>
+      {/if}
     </section>
   </main>
 

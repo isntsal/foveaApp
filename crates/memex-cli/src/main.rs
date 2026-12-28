@@ -1,3 +1,5 @@
+mod mcp;
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use core_db::store::DEFAULT_SPACE_ID;
@@ -186,6 +188,19 @@ enum Commands {
         pdfium_dll: PathBuf,
         #[arg(long)]
         worker_exe: Option<PathBuf>,
+    },
+    /// Serve read-only local MCP (JSON-RPC 2.0) over stdin/stdout
+    McpServe {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+        #[arg(long)]
+        pdfium_dll: Option<PathBuf>,
+        #[arg(long)]
+        worker_exe: Option<PathBuf>,
+        #[arg(long, default_value_t = 60)]
+        idle_timeout_secs: u64,
     },
 }
 
@@ -2923,6 +2938,19 @@ fn main() -> Result<()> {
             pdfium_dll,
             worker_exe,
         } => run_seed_app(&data_dir, &models_dir, &corpus_dir, &pdfium_dll, worker_exe),
+        Commands::McpServe {
+            data_dir,
+            models_dir,
+            pdfium_dll,
+            worker_exe,
+            idle_timeout_secs,
+        } => mcp::run_mcp_serve(
+            data_dir,
+            models_dir,
+            pdfium_dll,
+            worker_exe,
+            idle_timeout_secs,
+        ),
     }
 }
 

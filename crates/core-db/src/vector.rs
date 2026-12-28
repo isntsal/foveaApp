@@ -125,6 +125,42 @@ impl VectorStore {
         })
     }
 
+    /// Open the index in read-only mode without holding a Windows `MapViewOfFile`
+    /// handle on `main.usearch`, so concurrent compaction/rename in `tauri-app`
+    /// never hits `Access Denied`.
+    pub fn open_read_only(main_path: impl Into<PathBuf>) -> Result<Self, DbError> {
+        let main_path = main_path.into();
+        let base_view = if main_path.exists() {
+            match usearch_path_str(&main_path) {
+                Ok(path_str) => match Index::new(&default_options()) {
+                    Ok(idx) => {
+                        if idx.load(&path_str).is_ok() {
+                            Some(idx)
+                        } else {
+                            None
+                        }
+                    }
+                    Err(_) => None,
+                },
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
+        let delta = new_index(INITIAL_DELTA_CAPACITY)?;
+        Ok(Self {
+            main_path,
+            inner: RwLock::new(VectorInner {
+                base_view,
+                delta,
+                delta_keys: RoaringTreemap::new(),
+                deleted_keys: RoaringTreemap::new(),
+                delta_capacity: INITIAL_DELTA_CAPACITY,
+            }),
+        })
+    }
+
     pub fn main_path(&self) -> &Path {
         &self.main_path
     }
@@ -200,6 +236,18 @@ impl VectorStore {
             .base_view
             .as_ref()
             .is_some_and(|base| base.contains(unit_id)))
+    }
+
+    pub fn contains(&self, unit_id: u64) -> Result<bool, DbError> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| DbError::Integrity("vector store lock poisoned".into()))?;
+        Ok(guard.delta_keys.contains(unit_id)
+            || guard
+                .base_view
+                .as_ref()
+                .is_some_and(|base| base.contains(unit_id)))
     }
 
     pub fn search(

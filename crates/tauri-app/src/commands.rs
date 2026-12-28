@@ -12,10 +12,10 @@ use core_indexer::{
 use memex_types::{
     AppStatus, AssetKind, BoardDetail, BoardNodeItem, BoardNodeLayoutUpdate, BoardSummary,
     BoardUpdatedPayload, ClipboardInspection, CollectionColor, CollectionSummary,
-    CollectionsUpdatedPayload, EMBEDDING_DIM, ExportCollectionResult, ImportPathsResult,
-    IndexingProgress, MergeBoardsResult, MergeCollectionsResult, ModelDownloadProgress,
-    ModelSetupStatus, SavedSearch, SearchFilter, SearchResponse, TransferToCollectionResult,
-    UnitDetail, WatchedRootInfo, WorkerRequest, WorkerResponse,
+    CollectionsUpdatedPayload, EMBEDDING_DIM, ExportCollectionResult, ExportMarkdownResult,
+    ImportPathsResult, IndexingProgress, MergeBoardsResult, MergeCollectionsResult,
+    ModelDownloadProgress, ModelSetupStatus, SavedSearch, SearchFilter, SearchResponse,
+    TransferToCollectionResult, UnitDetail, WatchedRootInfo, WorkerRequest, WorkerResponse,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -2222,6 +2222,142 @@ pub async fn create_saved_search(
     .await
 }
 
+#[cfg(windows)]
+fn query_known_folder_screenshots() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Screenshots, SHGetKnownFolderPath};
+
+    let mut raw_ptr: *mut u16 = std::ptr::null_mut();
+    // dwFlags = 0 guarantees read-only lookup (never creates missing folders).
+    let hr = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Screenshots, 0, std::ptr::null_mut(), &mut raw_ptr)
+    };
+    let result = if hr >= 0 && !raw_ptr.is_null() {
+        let mut len = 0usize;
+        while unsafe { *raw_ptr.add(len) } != 0 {
+            len += 1;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(raw_ptr, len) };
+        let s = String::from_utf16_lossy(slice);
+        if s.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(s))
+        }
+    } else {
+        None
+    };
+    if !raw_ptr.is_null() {
+        unsafe { CoTaskMemFree(raw_ptr.cast()) };
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn query_known_folder_screenshots() -> Option<PathBuf> {
+    None
+}
+
+fn resolve_existing_screenshots_dir(
+    known_folder: Option<PathBuf>,
+    onedrive_env: Option<&str>,
+    userprofile_env: Option<&str>,
+) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::with_capacity(3);
+    if let Some(p) = known_folder {
+        candidates.push(p);
+    }
+    if let Some(od) = onedrive_env
+        && !od.trim().is_empty()
+    {
+        candidates.push(
+            PathBuf::from(od.trim())
+                .join("Pictures")
+                .join("Screenshots"),
+        );
+    }
+    if let Some(up) = userprofile_env
+        && !up.trim().is_empty()
+    {
+        candidates.push(
+            PathBuf::from(up.trim())
+                .join("Pictures")
+                .join("Screenshots"),
+        );
+    }
+    for cand in candidates {
+        if cand.is_dir() {
+            let canonical = fs::canonicalize(&cand).unwrap_or(cand);
+            return Some(
+                strip_win_verbatim_prefix(&canonical)
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
+/// Detects the Windows Screenshots folder in strict read-only mode using
+/// `SHGetKnownFolderPath(FOLDERID_Screenshots)` with OneDrive / USERPROFILE fallbacks.
+/// Returns `None` if no candidate directory already exists (never creates folders).
+#[tauri::command]
+pub async fn detect_default_screenshots_dir() -> Option<String> {
+    tokio::task::spawn_blocking(|| {
+        let known = query_known_folder_screenshots();
+        let onedrive = std::env::var("OneDrive")
+            .or_else(|_| std::env::var("OneDriveConsumer"))
+            .ok();
+        let userprofile = std::env::var("USERPROFILE").ok();
+        resolve_existing_screenshots_dir(known, onedrive.as_deref(), userprofile.as_deref())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Exports a spatial board as an open, Zero-Lock-In Markdown document at an
+/// explicit user-selected path (references original local files without copying).
+#[tauri::command]
+pub async fn export_board_markdown(
+    state: State<'_, Arc<AppState>>,
+    board_id: i64,
+    target_path: String,
+) -> Result<ExportMarkdownResult, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let trimmed = target_path.trim();
+        if trimmed.is_empty() {
+            return Err("target path cannot be empty".into());
+        }
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.export_board_markdown(board_id, Path::new(trimmed))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Exports a Fovea collection as an open, Zero-Lock-In Markdown document at an
+/// explicit user-selected path (references original local files without copying).
+#[tauri::command]
+pub async fn export_collection_markdown(
+    state: State<'_, Arc<AppState>>,
+    collection_id: i64,
+    target_path: String,
+) -> Result<ExportMarkdownResult, String> {
+    let st = Arc::clone(state.inner());
+    run_blocking(move || {
+        let trimmed = target_path.trim();
+        if trimmed.is_empty() {
+            return Err("target path cannot be empty".into());
+        }
+        let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.export_collection_markdown(collection_id, Path::new(trimmed))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn delete_saved_search(
     app: AppHandle,
@@ -2385,6 +2521,68 @@ mod tests {
         // Originals untouched in place.
         assert_eq!(fs::read_to_string(&file_a)?, "content A");
         assert_eq!(fs::read_to_string(&file_b)?, "content B");
+        Ok(())
+    }
+
+    #[test]
+    fn detect_screenshots_prefers_known_folder_then_onedrive_then_userprofile_and_never_creates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDirGuard::new("screenshots")?;
+        let known_dir = tmp.path().join("known_shots");
+        let od_root = tmp.path().join("od");
+        let od_shots = od_root.join("Pictures").join("Screenshots");
+        let up_root = tmp.path().join("up");
+        let up_shots = up_root.join("Pictures").join("Screenshots");
+
+        // None exist -> returns None and creates zero directories.
+        let none = resolve_existing_screenshots_dir(
+            Some(known_dir.clone()),
+            Some(od_root.to_string_lossy().as_ref()),
+            Some(up_root.to_string_lossy().as_ref()),
+        );
+        assert!(none.is_none());
+        assert!(!known_dir.exists());
+        assert!(!od_shots.exists());
+        assert!(!up_shots.exists());
+
+        // Only USERPROFILE fallback exists.
+        fs::create_dir_all(&up_shots)?;
+        let from_up = resolve_existing_screenshots_dir(
+            Some(known_dir.clone()),
+            Some(od_root.to_string_lossy().as_ref()),
+            Some(up_root.to_string_lossy().as_ref()),
+        )
+        .expect("should resolve USERPROFILE fallback");
+        assert!(Path::new(&from_up).is_dir());
+        assert!(
+            from_up
+                .to_ascii_lowercase()
+                .ends_with(r"up\pictures\screenshots")
+        );
+
+        // OneDrive takes priority over USERPROFILE when both exist.
+        fs::create_dir_all(&od_shots)?;
+        let from_od = resolve_existing_screenshots_dir(
+            Some(known_dir.clone()),
+            Some(od_root.to_string_lossy().as_ref()),
+            Some(up_root.to_string_lossy().as_ref()),
+        )
+        .expect("should resolve OneDrive fallback");
+        assert!(
+            from_od
+                .to_ascii_lowercase()
+                .ends_with(r"od\pictures\screenshots")
+        );
+
+        // Win32 known folder takes highest priority when it exists.
+        fs::create_dir_all(&known_dir)?;
+        let from_known = resolve_existing_screenshots_dir(
+            Some(known_dir.clone()),
+            Some(od_root.to_string_lossy().as_ref()),
+            Some(up_root.to_string_lossy().as_ref()),
+        )
+        .expect("should resolve known folder");
+        assert!(from_known.to_ascii_lowercase().ends_with("known_shots"));
         Ok(())
     }
 }

@@ -7,7 +7,8 @@ use commands::{
     BoardUpdatedEvent, CollectionsUpdatedEvent, IndexingProgressEvent, ModelDownloadProgressEvent,
     add_watched_folder, assign_assets_to_collection, attach_watcher_and_scan_root,
     cancel_model_download, copy_unit_text, create_board, create_collection, create_saved_search,
-    delete_board, delete_collection, delete_saved_search, dismiss_canvas, dismiss_spotlight,
+    delete_board, delete_collection, delete_saved_search, detect_default_screenshots_dir,
+    dismiss_canvas, dismiss_spotlight, export_board_markdown, export_collection_markdown,
     export_collection_to_folder, get_app_status, get_board_detail, get_model_status,
     get_unit_detail, import_paths, inspect_clipboard, list_boards, list_collections,
     list_saved_searches, merge_boards, merge_collections, open_canvas, open_collection_in_board,
@@ -91,6 +92,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             list_saved_searches,
             create_saved_search,
             delete_saved_search,
+            detect_default_screenshots_dir,
+            export_board_markdown,
+            export_collection_markdown,
         ])
         .events(collect_events![
             IndexingProgressEvent,

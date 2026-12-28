@@ -73,6 +73,22 @@ export const commands = {
 	listSavedSearches: (options?: InvokeOptions) => typedError<SavedSearch_Serialize[], string>(__TAURI_INVOKE("list_saved_searches", undefined, options)),
 	createSavedSearch: (name: string, query: string, filter: SearchFilter_Deserialize, options?: InvokeOptions) => typedError<SavedSearch_Serialize, string>(__TAURI_INVOKE("create_saved_search", { name, query, filter }, options)),
 	deleteSavedSearch: (savedSearchId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("delete_saved_search", { savedSearchId }, options)),
+	/**
+	 * Detects the Windows Screenshots folder in strict read-only mode using
+	 * `SHGetKnownFolderPath(FOLDERID_Screenshots)` with OneDrive / USERPROFILE fallbacks.
+	 * Returns `None` if no candidate directory already exists (never creates folders).
+	 */
+	detectDefaultScreenshotsDir: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("detect_default_screenshots_dir", undefined, options),
+	/**
+	 * Exports a spatial board as an open, Zero-Lock-In Markdown document at an
+	 * explicit user-selected path (references original local files without copying).
+	 */
+	exportBoardMarkdown: (boardId: number, targetPath: string, options?: InvokeOptions) => typedError<ExportMarkdownResult, string>(__TAURI_INVOKE("export_board_markdown", { boardId, targetPath }, options)),
+	/**
+	 * Exports a Fovea collection as an open, Zero-Lock-In Markdown document at an
+	 * explicit user-selected path (references original local files without copying).
+	 */
+	exportCollectionMarkdown: (collectionId: number, targetPath: string, options?: InvokeOptions) => typedError<ExportMarkdownResult, string>(__TAURI_INVOKE("export_collection_markdown", { collectionId, targetPath }, options)),
 };
 
 /** Events */
@@ -246,6 +262,12 @@ export type ExportCollectionResult = {
 	copied_count: number,
 	skipped_missing: number,
 	renamed_collisions: number,
+};
+
+export type ExportMarkdownResult = {
+	target_path: string,
+	item_count: number,
+	bytes_written: number,
 };
 
 export type ImportPathsResult = {

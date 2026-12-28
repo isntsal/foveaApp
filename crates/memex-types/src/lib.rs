@@ -411,6 +411,13 @@ pub struct ExportCollectionResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct ExportMarkdownResult {
+    pub target_path: String,
+    pub item_count: u32,
+    pub bytes_written: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct TransferToCollectionResult {
     pub collection_id: i64,
     pub assigned_count: u32,
