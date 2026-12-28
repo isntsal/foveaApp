@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { save } from "@tauri-apps/plugin-dialog";
   import { commands, events } from "../bindings";
   import BrandMark from "../components/BrandMark.svelte";
   import MergeDialog from "../components/MergeDialog.svelte";
@@ -821,6 +822,35 @@
       showToast(t.transferDone(res.data.assigned_count, res.data.files_queued, colName));
     } else if (res.status === "error") {
       errorMessage = res.error;
+    }
+  }
+
+  function sanitizeMdFilename(name: string, fallback: string): string {
+    const cleaned = name.replaceAll(/[\\/:*?"<>|]+/g, "-").trim();
+    return `${cleaned || fallback}.md`;
+  }
+
+  async function exportCollectionMarkdownAction(collectionId: number) {
+    const col = collections.find((c) => c.id === collectionId);
+    if (!isTauri) {
+      showToast(t.exportedMarkdownToast(col?.asset_count ?? 0));
+      return;
+    }
+    try {
+      const targetPath = await save({
+        title: t.exportFolderMarkdownTitle,
+        defaultPath: sanitizeMdFilename(col?.name ?? "", "fovea-folder"),
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+      });
+      if (!targetPath) return;
+      const res = await commands.exportCollectionMarkdown(collectionId, targetPath);
+      if (res.status === "ok") {
+        showToast(t.exportedMarkdownToast(res.data.item_count));
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -2045,6 +2075,7 @@
         onTransferFiles={(id) => void pickFilesIntoCollection(id)}
         onOpenCollectionInBoard={(id) => void openCollectionInBoardAction(id)}
         onOpenMergeModal={(srcId, dstId = null) => (mergeModal = { sourceId: srcId, targetId: dstId })}
+        onExportCollectionMarkdown={(id) => void exportCollectionMarkdownAction(id)}
         onExportCollection={(id) => void exportCollectionAction(id)}
         onAssignAssetsByDrop={(cid, assetIds) => void assignAssetsAction(cid, assetIds)}
         onDropFolderOnFolder={(srcId, dstId) => (mergeModal = { sourceId: srcId, targetId: dstId })}
@@ -2091,6 +2122,13 @@
                 {t.activeFolderMerge}
               </button>
             {/if}
+            <button
+              type="button"
+              class="text-action"
+              onclick={() => void exportCollectionMarkdownAction(activeCollection.id)}
+            >
+              {t.activeFolderMarkdown}
+            </button>
             <button
               type="button"
               class="text-action"

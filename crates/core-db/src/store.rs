@@ -7,7 +7,8 @@ use memex_types::{
     SearchFilter, SearchHit, UnitDetail, WatchedRootInfo,
 };
 use roaring::RoaringTreemap;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -218,10 +219,58 @@ fn is_unique_constraint(err: &rusqlite::Error) -> bool {
 
 type RawBoardNodeRow = (i64, i64, f64, f64, f64, f64, Option<String>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    Hybrid,
+    Lexical,
+    Visual,
+}
+
+#[derive(Debug, Clone)]
+pub struct BoardExportItem {
+    pub node_id: i64,
+    pub unit_id: i64,
+    pub asset_id: i64,
+    pub abs_path: String,
+    pub rel_path: String,
+    pub title: String,
+    pub kind: AssetKind,
+    pub unit_index: i32,
+    pub page_count: Option<u32>,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub note: Option<String>,
+    pub extracted_text: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectionExportUnit {
+    pub unit_id: i64,
+    pub unit_index: i32,
+    pub extracted_text: String,
+    pub board_notes: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectionExportAsset {
+    pub asset_id: i64,
+    pub abs_path: String,
+    pub rel_path: String,
+    pub title: String,
+    pub kind: AssetKind,
+    pub page_count: Option<u32>,
+    pub units: Vec<CollectionExportUnit>,
+}
+
 pub struct MemexDb {
     data_dir: PathBuf,
     conn: Connection,
     vector_store: VectorStore,
+    read_only: bool,
+    last_vec_sync: Cell<(i64, i64)>,
 }
 
 impl MemexDb {
@@ -236,9 +285,76 @@ impl MemexDb {
             data_dir,
             conn,
             vector_store,
+            read_only: false,
+            last_vec_sync: Cell::new((0, 0)),
         };
         db.hydrate_missing_vectors()?;
         Ok(db)
+    }
+
+    /// Opens an existing Fovea database strictly in read-only mode so external
+    /// readers (e.g. `memex-cli mcp-serve`) can query concurrently alongside a
+    /// running `tauri-app.exe` without mutating SQLite or blocking `main.usearch`.
+    pub fn open_read_only(data_dir: impl Into<PathBuf>) -> Result<Self, DbError> {
+        let data_dir = data_dir.into();
+        let db_path = data_dir.join("memex.db");
+        if !db_path.is_file() {
+            return Err(DbError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Fovea database not found: {}", db_path.display()),
+            )));
+        }
+        let conn = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA query_only = ON;
+             PRAGMA temp_store = MEMORY;",
+        )?;
+        let vector_store = VectorStore::open_read_only(data_dir.join("main.usearch"))?;
+        let db = Self {
+            data_dir,
+            conn,
+            vector_store,
+            read_only: true,
+            last_vec_sync: Cell::new((-1, -1)),
+        };
+        db.sync_read_only_vectors()?;
+        Ok(db)
+    }
+
+    /// Pulls newly indexed active embeddings from SQLite into the in-memory delta
+    /// when running in read-only mode. Never writes to disk.
+    pub fn sync_read_only_vectors(&self) -> Result<(), DbError> {
+        if !self.read_only {
+            return Ok(());
+        }
+        let marker: (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(unit_id), 0) FROM unit_embeddings",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if marker == self.last_vec_sync.get() {
+            return Ok(());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT e.unit_id, e.vec_int8
+             FROM unit_embeddings e
+             JOIN units u ON u.id = e.unit_id
+             JOIN assets a ON a.id = u.asset_id
+             WHERE a.missing_since_ms IS NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (uid, blob) in rows {
+            let uid_u64 = uid as u64;
+            if !self.vector_store.contains(uid_u64)? {
+                let vec_i8 = blob_to_i8_vec(&blob)?;
+                let _ = self.vector_store.add(uid_u64, &vec_i8)?;
+            }
+        }
+        self.last_vec_sync.set(marker);
+        Ok(())
     }
 
     /// Ensures every active embedding in canonical SQLite `unit_embeddings` is
@@ -1308,6 +1424,18 @@ impl MemexDb {
         filter: &SearchFilter,
         limit: usize,
     ) -> Result<Vec<SearchHit>, DbError> {
+        self.search_with_mode(query_text, query_vec_i8, SearchMode::Hybrid, filter, limit)
+    }
+
+    /// Retrieval supporting hybrid (RRF), lexical-only (`units_fts`), or visual/semantic-only mode.
+    pub fn search_with_mode(
+        &self,
+        query_text: &str,
+        query_vec_i8: Option<&[i8; EMBEDDING_DIM]>,
+        mode: SearchMode,
+        filter: &SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, DbError> {
         let allowed = if let Some(cid) = filter.collection_id {
             let map = self.load_collection_allowed_units(cid, filter.root_id, filter.kind)?;
             if map.is_empty() {
@@ -1318,13 +1446,23 @@ impl MemexDb {
             None
         };
 
-        let lex_hits = if let Some(ref map) = allowed {
-            self.lexical_search_in_allowed(query_text, map)?
+        let run_lex = matches!(mode, SearchMode::Hybrid | SearchMode::Lexical);
+        let run_vec = matches!(mode, SearchMode::Hybrid | SearchMode::Visual);
+
+        let lex_hits = if run_lex {
+            if let Some(ref map) = allowed {
+                self.lexical_search_in_allowed(query_text, map)?
+            } else {
+                self.lexical_search(query_text, filter)?
+            }
         } else {
-            self.lexical_search(query_text, filter)?
+            Vec::new()
         };
         let trimmed_q = query_text.trim();
-        let allow_vec = trimmed_q.is_empty() || trimmed_q.chars().any(|c| c.is_alphabetic());
+        let allow_vec = run_vec
+            && (mode == SearchMode::Visual
+                || trimmed_q.is_empty()
+                || trimmed_q.chars().any(|c| c.is_alphabetic()));
         let raw_vec_hits = if allow_vec {
             if let Some(qvec) = query_vec_i8 {
                 if let (Some(cid), Some(map)) = (filter.collection_id, allowed.as_ref()) {
@@ -2610,6 +2748,215 @@ impl MemexDb {
             .execute("DELETE FROM saved_searches WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    // --- Read-only helpers for MCP & Markdown export ---
+
+    pub fn root_paths_map(&self) -> Result<HashMap<i64, PathBuf>, DbError> {
+        let mut stmt = self.conn.prepare("SELECT id, path FROM watched_roots")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, p)| (id, PathBuf::from(p)))
+            .collect())
+    }
+
+    pub fn list_collection_names_for_asset(
+        &self,
+        asset_id: i64,
+    ) -> Result<Vec<(i64, String)>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT c.id, c.name
+             FROM collection_assets ca
+             JOIN collections c ON c.id = ca.collection_id
+             WHERE ca.asset_id = ?1
+             ORDER BY ca.added_ms ASC, c.id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![asset_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_boards_for_unit(&self, unit_id: i64) -> Result<Vec<(i64, String)>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT b.id, b.name
+             FROM board_nodes bn
+             JOIN boards b ON b.id = bn.board_id
+             WHERE bn.unit_id = ?1
+             ORDER BY b.updated_ms DESC, b.id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![unit_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_board_export_items(
+        &self,
+        board_id: i64,
+    ) -> Result<Option<(BoardSummary, Vec<BoardExportItem>)>, DbError> {
+        let board_meta: Option<(i64, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, name, updated_ms FROM boards WHERE id = ?1",
+                params![board_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((id, name, updated_ms)) = board_meta else {
+            return Ok(None);
+        };
+
+        let mut stmt = self.conn.prepare(
+            "SELECT bn.id, bn.unit_id, a.id, r.path, a.rel_path, a.kind, u.unit_index,
+                    a.page_count, bn.x, bn.y, bn.w, bn.h, bn.note, u.extracted_text
+             FROM board_nodes bn
+             JOIN units u ON u.id = bn.unit_id
+             JOIN assets a ON a.id = u.asset_id
+             JOIN watched_roots r ON r.id = a.root_id
+             WHERE bn.board_id = ?1 AND a.missing_since_ms IS NULL
+             ORDER BY bn.y ASC, bn.x ASC, bn.id ASC",
+        )?;
+        let items = stmt
+            .query_map(params![board_id], |r| {
+                let root_path: String = r.get(3)?;
+                let rel_path: String = r.get(4)?;
+                let abs_path = PathBuf::from(&root_path)
+                    .join(rel_path.replace('/', "\\"))
+                    .to_string_lossy()
+                    .to_string();
+                let title = rel_path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&rel_path)
+                    .to_string();
+                let text: String = r.get(13)?;
+                Ok(BoardExportItem {
+                    node_id: r.get(0)?,
+                    unit_id: r.get(1)?,
+                    asset_id: r.get(2)?,
+                    abs_path,
+                    rel_path,
+                    title,
+                    kind: str_to_kind(&r.get::<_, String>(5)?),
+                    unit_index: r.get(6)?,
+                    page_count: r.get::<_, Option<i64>>(7)?.map(|v| v as u32),
+                    x: r.get(8)?,
+                    y: r.get(9)?,
+                    w: r.get(10)?,
+                    h: r.get(11)?,
+                    note: r.get(12)?,
+                    snippet: Self::truncate_snippet(&text, 220),
+                    extracted_text: text,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(Some((
+            BoardSummary {
+                id,
+                name,
+                updated_ms,
+                node_count: items.len() as u64,
+            },
+            items,
+        )))
+    }
+
+    pub fn get_collection_export_items(
+        &self,
+        collection_id: i64,
+    ) -> Result<Option<(CollectionSummary, Vec<CollectionExportAsset>)>, DbError> {
+        let Some(collection) = self.get_collection(collection_id)? else {
+            return Ok(None);
+        };
+
+        let raw_assets: Vec<(i64, String, String, AssetKind, Option<u32>)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT a.id, r.path, a.rel_path, a.kind, a.page_count
+                 FROM collection_assets ca
+                 JOIN assets a ON a.id = ca.asset_id
+                 JOIN watched_roots r ON r.id = a.root_id
+                 WHERE ca.collection_id = ?1 AND a.missing_since_ms IS NULL
+                 ORDER BY ca.added_ms ASC, a.id ASC",
+            )?;
+            stmt.query_map(params![collection_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    str_to_kind(&r.get::<_, String>(3)?),
+                    r.get::<_, Option<i64>>(4)?.map(|v| v as u32),
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut unit_stmt = self.conn.prepare_cached(
+            "SELECT id, unit_index, extracted_text
+             FROM units
+             WHERE asset_id = ?1
+             ORDER BY unit_index ASC",
+        )?;
+        let mut note_stmt = self.conn.prepare_cached(
+            "SELECT b.name, bn.note
+             FROM board_nodes bn
+             JOIN boards b ON b.id = bn.board_id
+             WHERE bn.unit_id = ?1 AND bn.note IS NOT NULL AND TRIM(bn.note) <> ''
+             ORDER BY b.updated_ms DESC, bn.id ASC",
+        )?;
+
+        let mut assets = Vec::with_capacity(raw_assets.len());
+        for (asset_id, root_path, rel_path, kind, page_count) in raw_assets {
+            let abs_path = PathBuf::from(&root_path)
+                .join(rel_path.replace('/', "\\"))
+                .to_string_lossy()
+                .to_string();
+            let title = rel_path
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&rel_path)
+                .to_string();
+            let raw_units = unit_stmt
+                .query_map(params![asset_id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i32>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut units = Vec::with_capacity(raw_units.len());
+            for (unit_id, unit_index, extracted_text) in raw_units {
+                let board_notes = note_stmt
+                    .query_map(params![unit_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+                units.push(CollectionExportUnit {
+                    unit_id,
+                    unit_index,
+                    extracted_text,
+                    board_notes,
+                });
+            }
+
+            assets.push(CollectionExportAsset {
+                asset_id,
+                abs_path,
+                rel_path,
+                title,
+                kind,
+                page_count,
+                units,
+            });
+        }
+
+        Ok(Some((collection, assets)))
+    }
 }
 
 #[cfg(test)]
@@ -3745,6 +4092,109 @@ mod tests {
         assert_eq!(board.id, board2.id);
         assert_eq!(added2, 0);
         assert_eq!(board2.node_count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_read_only_open_allows_writer_compaction_and_sees_new_vectors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let rw = MemexDb::open(tmp.path())?;
+        let root_id = rw.register_root(tmp.path())?;
+
+        let add_asset = |rel: &str,
+                         file_id: u8,
+                         text: &str,
+                         basis: usize|
+         -> Result<(i64, i64), Box<dyn std::error::Error>> {
+            let ReconcileOutcome::NeedsIngest { asset_id } =
+                rw.reconcile_or_upsert_asset(&AssetInput {
+                    root_id,
+                    rel_path: rel.into(),
+                    kind: AssetKind::Image,
+                    volume_serial: 1,
+                    file_id_128: [file_id; 16],
+                    size_bytes: 1000 + file_id as i64,
+                    mtime_ns: file_id as i64,
+                    blake3_hash: [file_id; 32],
+                })?
+            else {
+                panic!("expected NeedsIngest");
+            };
+            let uid = rw.commit_indexed_units(
+                asset_id,
+                Some(640),
+                Some(480),
+                None,
+                None,
+                DEFAULT_SPACE_ID,
+                &[CommitUnitInput {
+                    unit_index: 0,
+                    extracted_text: text.into(),
+                    thumb_key: None,
+                    vec_int8: Some(unit_basis(basis)),
+                }],
+            )?[0];
+            Ok((asset_id, uid))
+        };
+
+        let (a0, u0) = add_asset("shots/alpha.png", 1, "directml session setup", 10)?;
+        let col = rw.create_collection("Core Docs", CollectionColor::Emerald, 10)?;
+        rw.assign_assets_to_collection(col.id, &[a0], 11)?;
+        let board = rw.create_board("Architecture", 12)?;
+        rw.add_board_node(board.id, u0, 10.0, 20.0, 260.0, 210.0, Some("main"), 13)?;
+        assert_eq!(rw.rebuild_vector_index()?, 1);
+
+        // Open read-only concurrently while writer stays alive.
+        let ro = MemexDb::open_read_only(tmp.path())?;
+        let lex = ro.search_with_mode(
+            "directml",
+            None,
+            SearchMode::Lexical,
+            &SearchFilter::default(),
+            10,
+        )?;
+        assert_eq!(lex.len(), 1);
+        assert_eq!(lex[0].unit_id, u0);
+
+        let vis = ro.search_with_mode(
+            "concept without ocr",
+            Some(&unit_basis(10)),
+            SearchMode::Visual,
+            &SearchFilter::default(),
+            10,
+        )?;
+        assert_eq!(vis.len(), 1);
+        assert_eq!(vis[0].unit_id, u0);
+        assert!(vis[0].rank_lex.is_none());
+        assert_eq!(vis[0].rank_vec, Some(1));
+
+        assert_eq!(
+            ro.list_collection_names_for_asset(a0)?,
+            vec![(col.id, "Core Docs".to_string())]
+        );
+        assert_eq!(
+            ro.list_boards_for_unit(u0)?,
+            vec![(board.id, "Architecture".to_string())]
+        );
+
+        // Read-only connection rejects mutations.
+        assert!(ro.create_board("Should Fail", 99).is_err());
+
+        // Writer adds a new vector and compacts main.usearch while `ro` remains open.
+        let (_a1, u1) = add_asset("shots/beta.png", 2, "sqlite wal compaction", 25)?;
+        assert_eq!(rw.rebuild_vector_index()?, 2);
+
+        // Read-only connection syncs incrementally and sees the new vector immediately.
+        ro.sync_read_only_vectors()?;
+        let synced = ro.search_with_mode(
+            "wal",
+            Some(&unit_basis(25)),
+            SearchMode::Hybrid,
+            &SearchFilter::default(),
+            10,
+        )?;
+        assert_eq!(synced[0].unit_id, u1);
         Ok(())
     }
 }

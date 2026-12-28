@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { save } from "@tauri-apps/plugin-dialog";
   import { commands, events } from "../bindings";
   import BrandMark from "../components/BrandMark.svelte";
   import MergeDialog from "../components/MergeDialog.svelte";
@@ -697,6 +698,35 @@
     }
   }
 
+  function sanitizeMdFilename(name: string, fallback: string): string {
+    const cleaned = name.replaceAll(/[\\/:*?"<>|]+/g, "-").trim();
+    return `${cleaned || fallback}.md`;
+  }
+
+  async function exportBoardMarkdownAction() {
+    if (!activeBoard || activeBoardId === null) return;
+    if (!isTauri) {
+      showToast(t.exportedMarkdownToast(activeBoard.node_count));
+      return;
+    }
+    try {
+      const targetPath = await save({
+        title: t.exportBoardMarkdownTitle,
+        defaultPath: sanitizeMdFilename(activeBoard.name, "fovea-board"),
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+      });
+      if (!targetPath) return;
+      const res = await commands.exportBoardMarkdown(activeBoardId, targetPath);
+      if (res.status === "ok") {
+        showToast(t.exportedMarkdownToast(res.data.item_count));
+      } else {
+        errorMessage = res.error;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   async function populateCurrentBoard() {
     if (!isTauri || activeBoardId === null) {
       showToast("Preview mode: populate disabled");
@@ -1248,6 +1278,20 @@
                   }}
                 >
                   <span>{t.mergeWithBoardAction}</span>
+                </button>
+              {/if}
+              {#if activeBoard}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="menu-item"
+                  onclick={() => {
+                    showBoardMenu = false;
+                    showFolderPickerInMenu = false;
+                    void exportBoardMarkdownAction();
+                  }}
+                >
+                  <span>{t.exportBoardMarkdownAction}</span>
                 </button>
               {/if}
               {#if boards.length > 1 && activeBoard}

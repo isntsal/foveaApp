@@ -191,6 +191,39 @@
   gap: 14px;
 }
 
+.screenshots-path-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--surface-tint);
+  border-radius: var(--radius-sm);
+}
+
+.screenshots-path-label {
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.screenshots-path-value {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.screenshots-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.primary-action:disabled,
+.secondary-action:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
 .setup-pillars {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
