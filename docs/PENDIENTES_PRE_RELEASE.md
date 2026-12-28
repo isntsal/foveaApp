@@ -109,6 +109,6 @@ Ejecuta estos 6 pasos en **Windows Sandbox** (archivo `.wsb` con carpeta mapeada
 
 - [ ] Alinear `version` en [`Cargo.toml`](../Cargo.toml) y [`crates/tauri-app/tauri.conf.json`](../crates/tauri-app/tauri.conf.json) (y regenerar instaladores `.msi`/`.exe`).
 - [ ] Reconstruir los instaladores con `powershell -ExecutionPolicy Bypass -File scripts/package-windows-release.ps1 -IncludeVcRuntime -BuildBundle` (o incluir verificación explícita de VC++ Redistributable en el instalador).
-- [ ] Confirmar decisión final sobre el encoder de texto SigLIP 2 y `PP-OCRv6 Small` (ver [`docs/DIAGNOSTICO_FASE5_SIGLIP.md`](DIAGNOSTICO_FASE5_SIGLIP.md)) antes de tocar `models.usefovea.app` (R2) o `default_expected_artifacts()` en `crates/core-indexer/src/model_manager.rs`.
+- [ ] Publicar en `models.usefovea.app` (R2) el paquete candidato validado (`%LOCALAPPDATA%\memex-dev\models_candidate\models_v140_candidate.json`, `381.75 MiB`: `P5A_INT8_SELECTIVE` + `tokenizer_pruned.json` `64.5k` + `vision_model_fp16.onnx` + `PP-OCRv6 Small`, ver [`docs/DIAGNOSTICO_FASE5_SIGLIP.md`](DIAGNOSTICO_FASE5_SIGLIP.md)) y actualizar `default_expected_artifacts()` en `crates/core-indexer/src/model_manager.rs` **solo tras aprobación explícita**.
 - [ ] Ejecutar el protocolo de la Sección 3 en Windows Sandbox limpio, VM sin GPU y PC con NVIDIA/AMD y registrar resultados (capturas, versión de driver y RAM en bandeja).
 - [ ] Evaluar firma de código Authenticode para evitar advertencias de SmartScreen.

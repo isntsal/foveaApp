@@ -1,6 +1,6 @@
 # Fovea — Hoja de Ruta y Bitácora de Pruebas
 
-> **Rama estable:** `main` (etiqueta actual `v1.2.0`, base `v1.0.0`) · **Alcance actual:** Windows 10 y Windows 11 (`x64`)
+> **Rama estable:** `main` (etiqueta actual `v1.3.0`, base `v1.0.0`) · **Alcance actual:** Windows 10 y Windows 11 (`x64`)
 
 ## 1. Estado actual (`v1.2.0`)
 
@@ -66,7 +66,9 @@ pnpm tauri build --config crates/tauri-app/tauri.conf.json --config "$env:LOCALA
 | 2026-12-27 | Auditoría Fase 1 (Integridad, RAM, IPC, Windows, UI) | 21/22 hallazgos de [guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md](./guias/AUDITORIA_BUGS_DESBORDES_Y_CODIGO_MUERTO.md): fantasmas offline (`BUG-01`), páginas huérfanas en PDFs reducidos (`BUG-02`), vectores zombis tras `remove_root` (`BUG-03`), framing/desync worker (`BUG-05`), `msedge`/fallback (`BUG-06`), comas en `reveal_unit` (`BUG-07`), LRU/`thumb` huérfanos (`BUG-08`), desbordes de texto/PDF/imágenes (`OVERFLOW-01/02/07`), prioridad invertida VRAM (`OVERFLOW-03`), barras responsivas y `ActiveCardOverlay` (`OVERFLOW-04`), glifos `BitmapFont` (`OVERFLOW-05`), rutas no-ASCII en `usearch` (`OVERFLOW-06`) y código desconectado (`DEAD-01..07`). | Alta | Resuelto (`v1.0.2`). *`BUG-04` (OCR en PDFs escaneados) reservado para Fase 2.* |
 | 2026-12-27 | Motor OCR local (Fase 2) | `BUG-04` (PDFs escaneados sin OCR), recortes/pantallas anchas con pérdida en detector `960px`, orden de lectura en columnas y evaluación real `CER`/`WER` con `PP-OCRv6`. | Alta | Resuelto (`v1.1.0`). *`models/` local actualizado a `PP-OCRv6 Small`; R2 intacto en `v5`.* |
 | 2026-12-27 | UI/UX, `frontend-design` e Icono Lente/Ojo (Fase 3) | Rediseño completo sobre estética editorial: nuevo tema claro por defecto `Galería`, `Papel` y `Charcoal` de 3 niveles tonales, máximo 2 familias tipográficas (`Newsreader` offline + `Segoe UI Variable Text` con `tabular-nums`), `0` texto `< 13px`, `0` `ALL CAPS`, `0` cajas bordeadas anidadas, barra inferior limpia con popover `Atajos`, barra de zoom flotante y sombras en Tablero Espacial, miniaturas ampliadas (`84×62 px`) en Lista (`Ctrl+L`), *Quick Look* (`Espacio`), `Alt+Space` en monitor del cursor y nuevo icono **Lente / Ojo Arquitectónico** (`BrandMark.svelte`, `favicon.svg`, `icon.ico` de 7 capas y bandeja adaptativa oscuro/claro en Windows). | Alta | Resuelto (`v1.2.0`). *`landing/` y R2 sin tocar.* |
-| 2026-12-27 | Carpetas propias, transferencia *in-place* y fusión (Fase 4) | Migración retrocompatible `collections` / `collection_assets` (`WITHOUT ROWID`) / `saved_searches`, filtro `collection_id` (escaneo zero-copy `<= 4,096` + rango `rowid` en FTS5), comandos IPC tipados, exportación física opcional con consentimiento explícito, fusión ACID de carpetas y tableros (`+120 px`), barra lateral plegable `208px` (`Ctrl+Shift+E`) y selección múltiple (`Ctrl+Clic`/`Shift+Clic`). | Alta | Candidato `v1.3.0` en `feat/fovea-folders-merge` *(esperando aprobación para merge/tag; `landing/` y R2 sin tocar)*. |
+| 2026-12-27 | Carpetas propias, transferencia *in-place* y fusión (Fase 4) | Migración retrocompatible `collections` / `collection_assets` (`WITHOUT ROWID`) / `saved_searches`, filtro `collection_id` (escaneo zero-copy `<= 4,096` + rango `rowid` en FTS5), comandos IPC tipados, exportación física opcional con consentimiento explícito, fusión ACID de carpetas y tableros (`+120 px`), barra lateral plegable `208px` (`Ctrl+Shift+E`) y selección múltiple (`Ctrl+Clic`/`Shift+Clic`). | Alta | Resuelto (`v1.3.0`). *`landing/` y R2 sin tocar.* |
+| 2026-12-27 | Validación estadística y fallback CPU (`validation-and-cpu-fallback`) | Benchmark `golden_semantic_v2` (`88` activos / `140` consultas), `golden_corpus_v2` ampliado a `56` activos (`12` PDFs escaneados ES), flag `FOVEA_FORCE_CPU=1` + E2E Unicode + auditoría PE/MSI y [docs/PENDIENTES_PRE_RELEASE.md](./docs/PENDIENTES_PRE_RELEASE.md). | Alta | Resuelto (fusionado en `main` `bd28ef8`). |
+| 2026-12-27 | Destilación `SigLIP 2 ES` + poda `64.5k` (Fase 5A / Track 5C) | Entrenamiento LoRA en Colab `L4` (`93,111` pares, visión congelada = `0` re-indexación), validación local de `P5A_INT8_SELECTIVE` (`ALL R@1 62.9% → 74.3%`, `ES R@1 47.1% → 67.1%`, `EN R@1 78.6% → 81.4%`, `21.0 ms` p50) y `Gate 2 100k` (`11.14 ms` media, `3.85 ms` por carpeta, `692.9 MB` pico). | Alta | Validado en `exp/colab-foundry-siglip-es` *(esperando aprobación para merge `v1.4.0`; R2 y `models/` sin tocar)*. |
 
 ---
 
@@ -204,3 +206,18 @@ Desglose adicional `v6_small_tiled_cpu` en `golden_corpus_v2`: `local_real_code_
 | Reporte local | `gate2_report.json` | `gate2_v102_report.json` | `gate2_v110_report.json` | `gate2_v120_report.json` | `gate2_v130_report.json` | — |
 
 > *Nota sobre medición térmica:* la corrida completa de `gate2_v130_report.json` (`build = 43.4 s` vs. `27.0 s` en `v1.2.0`) registró estrangulamiento térmico del equipo (`Equilibrado` tras 13 min de compilaciones release), elevando temporalmente la búsqueda sin filtro (`mean 27.44 ms`); en el sondeo `20k` sin carga térmica, `lex_only` volvió a `5.98 ms` y `hybrid` a `6.90 ms`. Con el filtro `collection_id`, la búsqueda con `RoaringTreemap` + rango `rowid` en FTS5 + escaneo zero-copy `int8` alcanzó `mean=7.40 ms` / `p95=13.85 ms` incluso bajo esa misma condición.
+
+---
+
+## 10. Fase 5A (`exp/colab-foundry-siglip-es`, candidato `v1.4.0`) — Destilación Bilingüe `SigLIP 2 ES` + Validación Track 5C
+
+Detalle completo en [docs/DIAGNOSTICO_FASE5_SIGLIP.md](./docs/DIAGNOSTICO_FASE5_SIGLIP.md).
+
+- **Entrenamiento en Colab Pro (`L4`, `19 min`, visión congelada = `0` re-indexación):** `93,111` pares permisivos (`phiyodr/coco2017` + `opus-mt-en-es`, `google/smol`, `tatoeba` y `25,000` consultas cortas de escritorio/técnicas con `0` solapes literales con `golden_semantic_v2`), LoRA `r=16, alpha=32` en últimas 8 capas + `head`, poda BPE corregida a **`64,454` tokens** (`7,029` tokens españoles con diacríticos + cierre recursivo de `174,593` merges).
+- **Validación local (`golden_semantic_v2`, 140 consultas, `SHA-256` verificado al 100%):**
+  - **`P5A_INT8_SELECTIVE` (`174.57 MiB` texto+tok, ganador por defecto):** `ALL R@1 = 74.3%` (`+11.4 pp` vs `BASELINE_P2_FP16`, `+5.7 pp` vs `UNPRUNED_256K_FP16`), `MRR = 0.816`, `EN R@1 = 81.4%`, `ES R@1 = 67.1%` (`+20.0 pp`), `Cortas = 72.1%`, `Jerga = 82.6%`, `txt p50 = 21.0 ms`.
+  - **`P5A_FP16` (`262.10 MiB`, alternativa conservada):** `ES R@1 = 74.3%` (`+27.2 pp`), `ES sin tilde = 72.3%`, brecha `EN − ES = -2.9 pp`, `txt p50 = 107.9 ms`.
+- **Gate 2 `100k` y Fallback CPU (`staging_full`, `381.75 MiB` totales con `vision_model_fp16.onnx` + `PP-OCRv6 Small`):**
+  - `cpu-fallback-e2e` (`FOVEA_FORCE_CPU=1`): `OK`, `0` fallos, `img_ocr=995 chars`, `pdf_ocr=620 chars`, pico `432.5 MB`, `Zero-Lock-In` verificado.
+  - `gate2-bench 100k`: híbrida **`mean = 11.14 ms · p50 = 9.86 ms · p95 = 24.65 ms`**; por carpeta **`mean = 3.85 ms · p50 = 3.52 ms · p95 = 6.53 ms`**; pico worker **`692.91 MB`**; `SQLite integrity_check = true`; `Rename/Move` `0` GPU calls.
+- **Estado CDN:** R2 (`models.usefovea.app`) y `%LOCALAPPDATA%\memex-dev\models\` siguen **sin tocar**; el borrador completo vive en `%LOCALAPPDATA%\memex-dev\models_candidate\models_v140_candidate.json`.

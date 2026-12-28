@@ -135,3 +135,56 @@ Se amplió `golden_corpus_v2` de `14` a **`56` activos heterogéneos** (`14` ori
 | `win_snip_lt960` | `5` | `91.89%` (`34/37`) | — | — |
 
 > **Observación transparente sobre `CER = 3.40%`:** En todos los estratos de texto/tablas/terminales/PDFs escaneados y código oscuro (`19,297` caracteres de referencia), el `CER` combinado es **`0.72%`** (`139/19,297`). El exceso de `0.40 pp` sobre el umbral global de `3.0%` proviene exclusivamente de `code_light_hd` (`350/2,321` edits) y `code_ultrawide_21_9` (`321/2,213` edits), ambos con **`100.0%` Token Hit Rate** (`8/8` y `5/5`), lo que apunta a reordenamiento entre la columna de números de línea y el código indentado (se deja registrado como hallazgo para revisar `split_column_gutters` en capturas claras/panorámicas de IDE; no invalida `PP-OCRv6 Small` en español ni en PDFs escaneados, que lograron `0.24%` CER).
+
+---
+
+## 5. Resultados Empíricos Fase 5A y Validación Local (Track 5C)
+
+Se ejecutó [`scripts/colab/FASE5A_Fovea_SigLIP2_ES_Distill.ipynb`](../scripts/colab/FASE5A_Fovea_SigLIP2_ES_Distill.ipynb) en Colab Pro (`L4`, `1,139.7 s` ≈ `19 min`) con [`scripts/colab/05_siglip2_es_text_distill.py`](../scripts/colab/05_siglip2_es_text_distill.py) sobre **`93,111` pares `EN ↔ ES`** (`48,292` `coco2017_mt`, `20,145` `desktop_tech_combo`, `15,000` `tatoeba`, `4,773` `desktop_photo_combo`, `3,962` `smol_gatitos`, `857` `smol_sent`, `82` cabezas/términos técnicos; `64.82%` `ES` sin tildes; `0` solapes literales con `golden_semantic_v2`; torre visual **`vision_model_fp16.onnx` 100% congelada**) y poda BPE `64,454` tokens (`7,029` con diacríticos ES, `174,593` merges cerrados).
+
+Todos los artefactos se descargaron a `%LOCALAPPDATA%\memex-dev\models_candidate\phase5a\` y pasaron verificación **`SHA-256` al 100%**.
+
+### 5.1. Triple Puerta en Colab (`n = 963` pares *held-out* `ES → EN_teacher`)
+
+| Etapa | Archivo / tamaño | `ES → EN R@1` | `ES con tilde` | `ES sin tilde` | `MRR` | `EN anchor cos` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Base congelada (`256k` FP32) | — | `87.54%` | `93.53%` | `88.76%` | `0.9150` | `1.00000` |
+| **Checkpoint A** (LoRA `256k` FP32) | — | **`97.51%`** (`+9.97 pp`) | `99.41%` | `97.91%` | **`0.9858`** | **`0.99649`** |
+| **Checkpoint B** (`64.5k` FP32 podado) | `515.92 MiB` | `92.73%` | `96.18%` | `93.58%` | `0.9576` | `0.99232` |
+| **Checkpoint C1** (`INT8` completo) | `130.10 MiB` | `76.01%` | `88.24%` | `77.21%` | `0.8263` | `0.95244` |
+| **Checkpoint C2** (`INT8` selectivo, `-78` nodos) | `170.52 MiB` | `76.01%` | `88.53%` | `76.89%` | `0.8272` | `0.95273` |
+| **Checkpoint C3** (`64.5k` FP16) | `258.06 MiB` | **`92.73%`** | `96.18%` | `93.58%` | `0.9576` | **`0.99232`** |
+
+### 5.2. Validación Local Multimodal en `Core Ultra 7 155H + Intel Arc` (`golden_semantic_v2`, 140 consultas)
+
+Medición real con `memex-cli eval-semantic` (`%LOCALAPPDATA%\memex-dev\phase5a_local_eval_v2.json`) sobre los mismos `88` activos reales codificados con `vision_model_fp16.onnx` congelado:
+
+| Modelo | Tamaño (ONNX+tok) | RAM carga (priv.) | `txt p50 / p95` | **`ALL R@1 / R@5 / MRR`** | **`EN R@1`** | **`ES R@1`** | `Brecha EN−ES` | `ES con tilde` | `ES sin tilde` | `Cortas` | `Jerga` | `cos_en` (`min`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `UNPRUNED_256K_FP16` *(ref.)* | `571.47 MiB` | `1,012.7 MB` | `108.2 / 119.3 ms` | `68.6% / 90.7% / 0.794` | `70.0%` | `67.1%` | `+2.9 pp` | `65.2%` | `68.1%` | `66.2%` | `60.9%` | `1.0000 (1.000)` |
+| `BASELINE_P2_FP16` *(`50k` INT8)* | `122.40 MiB` | `161.4 MB` | `17.4 / 18.7 ms` | `62.9% / 86.4% / 0.733` | `78.6%` | `47.1%` | `+31.5 pp` | `47.8%` | `46.8%` | `60.3%` | `73.9%` | `0.9440 (0.704)` |
+| `PRUNED_ES60K_FP16` *(sin LoRA)* | `262.16 MiB` | `308.7 MB` | `106.2 / 118.7 ms` | `68.6% / 89.3% / 0.786` | `71.4%` | `65.7%` | `+5.7 pp` | `65.2%` | `66.0%` | `67.6%` | `60.9%` | `0.9860 (0.793)` |
+| `P5A_INT8_FULL` *(LoRA INT8)* | `134.15 MiB` | `176.2 MB` | **`16.9 / 20.1 ms`** | `72.9% / 90.0% / 0.808` | `80.0%` | `65.7%` | `+14.3 pp` | `73.9%` | `61.7%` | `70.6%` | `78.3%` | `0.9448 (0.707)` |
+| **`P5A_INT8_SELECTIVE`** *(ganador)* | **`174.57 MiB`** | **`216.5 MB`** | **`21.0 / 22.8 ms`** | **`74.3% / 90.7% / 0.816`** | **`81.4%`** | **`67.1%`** | **`+14.3 pp`** | **`73.9%`** | **`63.8%`** | **`72.1%`** | **`82.6%`** | **`0.9446 (0.706)`** |
+| `P5A_FP16` *(LoRA FP16)* | `262.10 MiB` | `308.8 MB` | `107.9 / 114.8 ms` | `72.9% / 92.1% / 0.813` | `71.4%` | **`74.3%`** | **`-2.9 pp`** | **`78.3%`** | **`72.3%`** | `70.6%` | `69.6%` | **`0.9803 (0.777)`** |
+
+> **Lectura clave:** Aunque `C1`/`C2` mostraron menor `cos_es` frente al texto base sin entrenar en el chequeo unimodal `ES → EN`, en recuperación **multimodal real (`golden_semantic_v2`)** los 3 candidatos de Fase 5A superan holgadamente al baseline `v1.0–v1.3` **y al propio modelo `256k FP16` sin podar**:
+> - **`P5A_INT8_SELECTIVE`** mejora **`+11.4 pp` `ALL R@1`** (`62.9% → 74.3%`), **`+20.0 pp` `ES R@1`** (`47.1% → 67.1%`), **`+2.8 pp` `EN R@1`** (`78.6% → 81.4%`), **`+11.8 pp` en cortas**, **`+8.7 pp` en jerga bilingüe**, mantiene **`cos_en = 0.9446`** (ligeramente superior a `BASELINE_P2_FP16 = 0.9440`) y responde en **`21.0 ms` p50**.
+> - **`P5A_FP16`** ofrece el mayor techo en español (**`74.3% ES R@1`, `+27.2 pp`**, **`72.3%` sin tilde**, brecha `-2.9 pp`, `cos_en = 0.9803`), a costa de **`+87 ms`** de latencia en CPU AVX2 (`107.9 ms` p50) y **`+87.5 MiB`** de descarga.
+
+### 5.3. Validación E2E (`FOVEA_FORCE_CPU=1`) y `Gate 2` (`100k` vectores reales) sobre `P5A_INT8_SELECTIVE`
+
+Probado en la carpeta aislada `%LOCALAPPDATA%\memex-dev\models_candidate\staging_full\` (sin modificar `models/`, `%LOCALAPPDATA%\Fovea\models\` ni Cloudflare R2):
+
+- **`cpu-fallback-e2e` (`phase5a_cpu_fallback_report.json`):** `directml_available=false`, `drain failed=0`, `img_ocr=995 chars`, `pdf_ocr=620 chars`, búsqueda híbrida válida en ruta Unicode (`Año 2026 — Señalización`), `sqlite_integrity_ok=true`, Zero-Lock-In verificado, pico worker **`432.5 MB`** (`< 1,200 MB`), `5,808 ms`.
+- **`gate2-bench 100k` (`gate2_phase5a_report.json`, vectores reales Colab `phase1`):**
+  - Búsqueda híbrida `100k`: **`mean = 11.14 ms · p50 = 9.86 ms · p95 = 24.65 ms`** (`< 35 ms`).
+  - Búsqueda híbrida filtrada por `collection_id` (`1,600` ítems): **`mean = 3.85 ms · p50 = 3.52 ms · p95 = 6.53 ms`** (`< 35 ms`).
+  - `merge_collections (1,200 → 800, 400 dup)`: `1.604 ms`.
+  - `SQLite integrity_check = true`, `Rename/Move preserved = true (gpu_calls=0)`, `Crash recovery OK = true`, `PDF multimodal OK = true (3/3 págs.)`.
+  - Pico RAM `memex-worker.exe`: **`692.91 MB`** (`< 1,200 MB`). *(El `CLI idle RAM = 102.82 MB` corresponde al heap residual del proceso `memex-cli` tras construir el grafo HNSW de `100k` en el mismo proceso; `tauri-app` en bandeja no cambió respecto a `7.62 MB` priv / `21.0 MB` WS de `v1.3.0`).*
+- **Manifiesto candidato local (`models_v140_candidate.json`, sin publicar en R2):** **`381.75 MiB` totales** (`text_model_pruned_int8.onnx` `170.52 MiB` + `tokenizer_pruned.json` `4.05 MiB` + `vision_model_fp16.onnx` `177.46 MiB` + `PP-OCRv6 Small` `29.72 MiB`).
+
+### 5.4. Recomendación Final
+- **Candidato recomendado por defecto:** **`P5A_INT8_SELECTIVE`** (`text_model_pruned_int8_selective.onnx` + `tokenizer_pruned.json` de `64,454` tokens) con `vision_model_fp16.onnx` intacto (`0` re-indexación). Es el único candidato que combina el mejor `ALL R@1` (`74.3%`), mejor `MRR` (`0.816`), mejor `EN R@1` (`81.4%`), `+20.0 pp` en `ES R@1` y latencia CPU compatible con búsqueda interactiva (`21.0 ms` p50).
+- **Opción alternativa conservada:** `text_model_pruned_fp16.onnx` (`258.06 MiB`, `ES R@1 = 74.3%`, `107.9 ms` p50 CPU) queda disponible en `%LOCALAPPDATA%\memex-dev\models_candidate\phase5a\` si en el futuro se ejecuta el encoder de texto en DirectML o se prioriza español puro sobre latencia CPU.
