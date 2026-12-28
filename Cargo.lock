@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "core-db"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "memex-types",
  "roaring",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "core-indexer"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "blake3",
  "core-db",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "core-inference"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "half",
  "image",
@@ -3166,7 +3166,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memex-cli"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3183,7 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "memex-types"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "serde",
  "specta",
@@ -3191,7 +3191,7 @@ dependencies = [
 
 [[package]]
 name = "memex-worker"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5455,7 +5455,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-app"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",

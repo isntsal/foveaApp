@@ -62,10 +62,13 @@ try {
         Copy-Item (Join-Path $releaseDir "DirectML.dll") (Join-Path $stageDir "DirectML.dll") -Force
         Copy-Item $PdfiumDll (Join-Path $stageDir "pdfium.dll") -Force
         if ($IncludeVcRuntime) {
+            $rootCrtDir = Join-Path $devRoot "bundle_stage_root"
+            New-Item -ItemType Directory -Force -Path $rootCrtDir | Out-Null
             foreach ($dll in @("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
                 $sys = Join-Path $env:SystemRoot "System32\$dll"
                 if (Test-Path $sys) {
                     Copy-Item $sys (Join-Path $stageDir $dll) -Force
+                    Copy-Item $sys (Join-Path $rootCrtDir $dll) -Force
                 }
             }
         }
@@ -228,7 +231,17 @@ print(f"[CLEAN-PATH] OK rc={rc} dims={len(vec)} nonzero={sum(1 for v in vec if v
     if ($BuildBundle) {
         $overlayPath = Join-Path $devRoot "tauri.release.generated.json"
         $stageSlash = ($stageDir.Replace('\', '/').TrimEnd('/')) + "/"
-        $overlay = @{ bundle = @{ resources = @{ $stageSlash = "resources/" } } } | ConvertTo-Json -Depth 4
+        $resourcesMap = [ordered]@{ $stageSlash = "resources/" }
+        if ($IncludeVcRuntime) {
+            $rootCrtDir = Join-Path $devRoot "bundle_stage_root"
+            foreach ($dll in @("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+                $dllPath = Join-Path $rootCrtDir $dll
+                if (Test-Path $dllPath) {
+                    $resourcesMap[$dllPath.Replace('\', '/')] = $dll
+                }
+            }
+        }
+        $overlay = @{ bundle = @{ resources = $resourcesMap } } | ConvertTo-Json -Depth 4
         [System.IO.File]::WriteAllText($overlayPath, $overlay, [System.Text.UTF8Encoding]::new($false))
         Write-Host "Running tauri build with dynamic overlay $overlayPath ..."
         pnpm tauri build --config $overlayPath

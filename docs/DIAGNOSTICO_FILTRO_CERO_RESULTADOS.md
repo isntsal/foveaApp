@@ -23,7 +23,7 @@ En `%LOCALAPPDATA%\memex-dev\models_candidate\staging_full\` viven los artefacto
 
 ### 1.2. Composición real de `%LOCALAPPDATA%\memex-dev\app_data\memex.db`
 
-- **Raíces registradas:** `sample_watched` (`enabled=1`, `12` activos), `C:\Users\99sal\Pictures\Screenshots` (`enabled=0`, `12` activos) y `C:\Users\99sal\OneDrive\Documentos\Semestre III` (`enabled=1`, `63` activos).
+- **Raíces registradas:** `sample_watched` (`enabled=1`, `12` activos), `%USERPROFILE%\Pictures\Screenshots` (`enabled=0`, `12` activos) y `%USERPROFILE%\OneDrive\Documentos\Semestre III` (`enabled=1`, `63` activos).
 - **Cola `ingest_jobs`:** **`0` pendientes**, `0` activos faltantes (`missing_since_ms IS NULL`).
 
 | Tipo (`kind`) | Activos (`assets`) | Unidades (`units`) | Con embedding visual (`unit_embeddings`) | Sin embedding | Con texto / OCR | % del espacio vectorial |
@@ -36,7 +36,7 @@ En `%LOCALAPPDATA%\memex-dev\models_candidate\staging_full\` viven los artefacto
 *\*Las `25` páginas PDF sin embedding son páginas de solo texto denso sin imágenes/vectores (sin renderizado visual por diseño en `core-indexer/src/pdf.rs`).*
 
 - **Imagen objetivo localizada y verificada:**
-  - `unit_id = 26` (`asset_id = 24`), `C:\Users\99sal\Pictures\Screenshots\Captura de pantalla 2026-12-26 001715.png` (`1915×1069`), **sí tiene embedding visual `768 B`**.
+  - `unit_id = 26` (`asset_id = 24`), `%USERPROFILE%\Pictures\Screenshots\Captura de pantalla 2026-12-26 001715.png` (`1915×1069`), **sí tiene embedding visual `768 B`**.
   - **Texto OCR (`154` caracteres):** `They Come Back and to Ponti METEOR SOO O 600&800 Jadillac Dollar for Dolla V Think small. adillac Lincolong cold e r W They Come Back and Back to Pontiac!` *(no contiene las palabras "car", "cars", "vintage", "advertisement", "carros" ni "publicidad", por lo que depende 100% de la rama visual).*
 
 ---

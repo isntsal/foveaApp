@@ -1,6 +1,6 @@
 # Pendientes Manuales Pre-Release — Fovea (Windows x64)
 
-**Rama de validación:** `validation-and-cpu-fallback` (sobre `main` @ `v1.3.0`, commit `7bc1a01`).  
+**Versión objetivo:** `v1.4.0` (sobre `main`).  
 **Equipo de desarrollo donde se ejecutaron las pruebas automáticas:** Windows 11, Intel Core Ultra 7 155H, Intel Arc (`32.0.101.8801`), 16 GB RAM, con Microsoft Visual C++ Redistributable (`14.50.35719.0`) y toolchain Rust instalados.
 
 ---
@@ -23,12 +23,12 @@
    - `DirectML.dll` y `pdfium.dll` no requieren CRT externo.
    - **Acción recomendada pre-release:** ejecutar [`scripts/package-windows-release.ps1`](../scripts/package-windows-release.ps1) con `-IncludeVcRuntime` para copiar estas 4 DLLs app-local en `resources\` (y verificar `MSVCP140.dll` también al lado de `tauri-app.exe` o confirmar que el instalador declara/verifica el VC++ Redistributable x64) antes de distribuir a equipos Windows limpios.
 2. **Overlay externo con ruta absoluta dev:**
-   - `%LOCALAPPDATA%\memex-dev\tauri.release.conf.json` contenía una ruta absoluta local (`C:/Users/99sal/AppData/Local/memex-dev/bundle_stage/`).
-   - Se añadió [`scripts/package-windows-release.ps1`](../scripts/package-windows-release.ps1), que resuelve `target_directory` vía `cargo metadata`, sincroniza `bundle_stage` y genera un overlay temporal dinámico cuando se usa `-BuildBundle`.
-3. **Binario `memex-worker.exe` desactualizado en `bundle_stage/`:**
-   - El audit detectó que `bundle_stage\memex-worker.exe` (`33,741,824 B`) era anterior a `target\release\memex-worker.exe` (`33,767,936 B`). Se re-sincronizó con `scripts/package-windows-release.ps1`. **Pendiente regenerar los instaladores `.msi`/`.exe`** con `-BuildBundle` cuando se cierre la versión release.
-4. **Versión del paquete:**
-   - [`crates/tauri-app/tauri.conf.json`](../crates/tauri-app/tauri.conf.json) y [`Cargo.toml`](../Cargo.toml) todavía marcan `version = "0.1.0"`. Alinear ambos con el tag público antes del release final.
+   - `%LOCALAPPDATA%\memex-dev\tauri.release.conf.json` contenía una ruta absoluta local (`%LOCALAPPDATA%\memex-dev\bundle_stage\`).
+   - Se añadió [`scripts/package-windows-release.ps1`](../scripts/package-windows-release.ps1), que resuelve `target_directory` vía `cargo metadata`, sincroniza `bundle_stage` y genera un overlay temporal dinámico cuando se usa `-BuildBundle` (incluyendo las DLLs CRT tanto en la raíz junto a `tauri-app.exe` como en `resources\` cuando se pasa `-IncludeVcRuntime`).
+3. **Binarios e instaladores `v1.4.0` regenerados:**
+   - Se regeneraron los binarios release (`memex-worker.exe`, `memex-cli.exe`, `tauri-app.exe`) y los instaladores `Fovea_1.4.0_x64_en-US.msi` y `Fovea_1.4.0_x64-setup.exe` mediante `scripts/package-windows-release.ps1 -BuildBundle -IncludeVcRuntime`.
+4. **Versión del paquete alineada:**
+   - [`Cargo.toml`](../Cargo.toml), [`crates/tauri-app/tauri.conf.json`](../crates/tauri-app/tauri.conf.json) y [`package.json`](../package.json) están alineados en `1.4.0`.
 
 ---
 
@@ -107,10 +107,11 @@ Ejecuta estos 6 pasos en **Windows Sandbox** (archivo `.wsb` con carpeta mapeada
 
 ## 4. Checklist final antes de publicar el release
 
-- [ ] Alinear `version` en [`Cargo.toml`](../Cargo.toml) y [`crates/tauri-app/tauri.conf.json`](../crates/tauri-app/tauri.conf.json) (y regenerar instaladores `.msi`/`.exe`).
-- [ ] Reconstruir los instaladores con `powershell -ExecutionPolicy Bypass -File scripts/package-windows-release.ps1 -IncludeVcRuntime -BuildBundle` (o incluir verificación explícita de VC++ Redistributable en el instalador).
-- [ ] Publicar en `models.usefovea.app` (R2) el paquete candidato validado (`%LOCALAPPDATA%\memex-dev\models_candidate\models_v140_candidate.json`, `381.75 MiB`: `P5A_INT8_SELECTIVE` + `tokenizer_pruned.json` `64.5k` + `vision_model_fp16.onnx` + `PP-OCRv6 Small`, ver [`docs/DIAGNOSTICO_FASE5_SIGLIP.md`](DIAGNOSTICO_FASE5_SIGLIP.md)) y actualizar `default_expected_artifacts()` en `crates/core-indexer/src/model_manager.rs` **solo tras aprobación explícita**.
-- [ ] Ejecutar el protocolo de la Sección 3 en Windows Sandbox limpio, VM sin GPU y PC con NVIDIA/AMD y registrar resultados (capturas, versión de driver y RAM en bandeja).
+- [x] Alinear `version = "1.4.0"` en [`Cargo.toml`](../Cargo.toml), [`crates/tauri-app/tauri.conf.json`](../crates/tauri-app/tauri.conf.json) y [`package.json`](../package.json).
+- [x] Actualizar `default_expected_artifacts()` en [`crates/core-indexer/src/model_manager.rs`](../crates/core-indexer/src/model_manager.rs) con los 6 artefactos `v1.4.0` (`P5A_INT8_SELECTIVE` + `tokenizer_pruned.json` `64.5k` + `vision_model_fp16.onnx` + `PP-OCRv6 Small`) y sus hashes `SHA-256` verificados.
+- [x] Reconstruir los instaladores `v1.4.0` con `powershell -ExecutionPolicy Bypass -File scripts/package-windows-release.ps1 -BuildBundle -IncludeVcRuntime` (DLLs CRT incluidas junto a `tauri-app.exe` y en `resources\`).
+- [ ] Publicar en `models.usefovea.app` (Cloudflare R2) los 6 artefactos de `%LOCALAPPDATA%\memex-dev\models_candidate\staging_full\` y el manifiesto `models.json` (`release_id: "fovea-v1.4.0"`) verificando descarga HTTP + `SHA-256`.
+- [ ] Ejecutar el protocolo manual de la Sección 3 en Windows Sandbox limpio, VM sin GPU y PC con NVIDIA/AMD y registrar resultados (capturas, versión de driver y RAM en bandeja).
 - [ ] Evaluar firma de código Authenticode para evitar advertencias de SmartScreen.
 
 ---
