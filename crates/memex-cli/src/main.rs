@@ -2751,7 +2751,7 @@ fn run_cpu_fallback_e2e(
         let resp = worker.send(&memex_types::WorkerRequest::EmbedText {
             query: q.to_string(),
         })?;
-        let memex_types::WorkerResponse::TextEmbedding { vec_int8 } = resp else {
+        let memex_types::WorkerResponse::TextEmbedding { vec_int8, .. } = resp else {
             anyhow::bail!("unexpected worker response for EmbedText");
         };
         anyhow::ensure!(

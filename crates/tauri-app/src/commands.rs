@@ -679,10 +679,10 @@ pub async fn search_assets(
             None
         };
 
-        let q_vec = if !needs_semantic {
-            None
-        } else if let Some(v) = cached_vec {
-            Some(v)
+        let (q_vec, query_tokens) = if !needs_semantic {
+            (None, None)
+        } else if let Some((v, toks)) = cached_vec {
+            (Some(v), toks)
         } else if st.worker_exe.exists() {
             st.refresh_model_config();
             // Dedicated text-only query worker guarantees instant search (~20 ms)
@@ -694,22 +694,25 @@ pub async fn search_assets(
             match worker.send(&WorkerRequest::EmbedText {
                 query: trimmed.clone(),
             }) {
-                Ok(WorkerResponse::TextEmbedding { vec_int8 }) => {
+                Ok(WorkerResponse::TextEmbedding {
+                    vec_int8,
+                    query_tokens,
+                }) => {
                     let arr = slice_to_i8_vec(&vec_int8)?;
                     if let Ok(mut c) = st.query_cache.lock() {
-                        c.insert(trimmed.clone(), arr);
+                        c.insert(trimmed.clone(), arr, query_tokens);
                     }
-                    Some(arr)
+                    (Some(arr), query_tokens)
                 }
-                _ => None,
+                _ => (None, None),
             }
         } else {
-            None
+            (None, None)
         };
 
         let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         let hits = db
-            .search_hybrid(&trimmed, q_vec.as_ref(), &filter, cap)
+            .search_hybrid_with_query_tokens(&trimmed, q_vec.as_ref(), query_tokens, &filter, cap)
             .map_err(|e| e.to_string())?;
         let (_, total_units, _) = db.stats_counts().map_err(|e| e.to_string())?;
         Ok(SearchResponse {

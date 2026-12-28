@@ -16,7 +16,7 @@ fn default_options() -> IndexOptions {
         quantization: ScalarKind::I8,
         connectivity: 16,
         expansion_add: 128,
-        expansion_search: 64,
+        expansion_search: 128,
         multi: false,
     }
 }

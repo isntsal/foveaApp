@@ -167,7 +167,7 @@ fn build_worker_config(
 }
 
 struct QueryVecCache {
-    map: HashMap<String, [i8; EMBEDDING_DIM]>,
+    map: HashMap<String, ([i8; EMBEDDING_DIM], Option<u32>)>,
     order: VecDeque<String>,
 }
 
@@ -179,7 +179,7 @@ impl QueryVecCache {
         }
     }
 
-    fn get(&mut self, key: &str) -> Option<[i8; EMBEDDING_DIM]> {
+    fn get(&mut self, key: &str) -> Option<([i8; EMBEDDING_DIM], Option<u32>)> {
         let val = self.map.get(key).copied()?;
         if let Some(pos) = self.order.iter().position(|k| k == key) {
             self.order.remove(pos);
@@ -188,9 +188,9 @@ impl QueryVecCache {
         Some(val)
     }
 
-    fn insert(&mut self, key: String, vec: [i8; EMBEDDING_DIM]) {
+    fn insert(&mut self, key: String, vec: [i8; EMBEDDING_DIM], query_tokens: Option<u32>) {
         if let std::collections::hash_map::Entry::Occupied(mut e) = self.map.entry(key.clone()) {
-            e.insert(vec);
+            e.insert((vec, query_tokens));
             if let Some(pos) = self.order.iter().position(|k| k == &key) {
                 self.order.remove(pos);
             }
@@ -203,7 +203,7 @@ impl QueryVecCache {
             self.map.remove(&old);
         }
         self.order.push_back(key.clone());
-        self.map.insert(key, vec);
+        self.map.insert(key, (vec, query_tokens));
     }
 }
 
@@ -428,7 +428,10 @@ impl McpServer {
         }
     }
 
-    fn embed_text_lazy(&mut self, query: &str) -> Result<[i8; EMBEDDING_DIM], String> {
+    fn embed_text_lazy(
+        &mut self,
+        query: &str,
+    ) -> Result<([i8; EMBEDDING_DIM], Option<u32>), String> {
         if let Some(cached) = self.query_cache.get(query) {
             return Ok(cached);
         }
@@ -441,10 +444,14 @@ impl McpServer {
             })
             .map_err(|e| e.to_string())?;
         match resp {
-            WorkerResponse::TextEmbedding { vec_int8 } => {
+            WorkerResponse::TextEmbedding {
+                vec_int8,
+                query_tokens,
+            } => {
                 let arr = slice_to_i8_vec(&vec_int8)?;
-                self.query_cache.insert(query.to_string(), arr);
-                Ok(arr)
+                self.query_cache
+                    .insert(query.to_string(), arr, query_tokens);
+                Ok((arr, query_tokens))
             }
             _ => Err("unexpected worker response for EmbedText".to_string()),
         }
@@ -561,25 +568,25 @@ impl McpServer {
         }
 
         let mut semantic_warning: Option<String> = None;
-        let query_vec = match mode {
-            SearchMode::Lexical => None,
+        let (query_vec, query_tokens) = match mode {
+            SearchMode::Lexical => (None, None),
             SearchMode::Hybrid => {
                 if let Err(err) = self.db.sync_read_only_vectors() {
                     eprintln!("[fovea-mcp] vector sync skipped: {err}");
                 }
                 if query.chars().any(|c| c.is_alphabetic()) {
                     match self.embed_text_lazy(&query) {
-                        Ok(v) => Some(v),
+                        Ok((v, toks)) => (Some(v), toks),
                         Err(err) => {
                             eprintln!(
                                 "[fovea-mcp] semantic embedding unavailable, falling back to lexical: {err}"
                             );
                             semantic_warning = Some(err);
-                            None
+                            (None, None)
                         }
                     }
                 } else {
-                    None
+                    (None, None)
                 }
             }
             SearchMode::Visual => {
@@ -589,7 +596,7 @@ impl McpServer {
                     )));
                 }
                 match self.embed_text_lazy(&query) {
-                    Ok(v) => Some(v),
+                    Ok((v, toks)) => (Some(v), toks),
                     Err(err) => {
                         return Err(ToolDispatchError::Domain(format!(
                             "visual mode requires memex-worker and local SigLIP 2 models: {err}"
@@ -601,7 +608,14 @@ impl McpServer {
 
         let hits = self
             .db
-            .search_with_mode(&query, query_vec.as_ref(), mode, &filter, limit)
+            .search_with_mode_and_tokens(
+                &query,
+                query_vec.as_ref(),
+                query_tokens,
+                mode,
+                &filter,
+                limit,
+            )
             .map_err(|e| ToolDispatchError::Domain(e.to_string()))?;
         let roots = self
             .db

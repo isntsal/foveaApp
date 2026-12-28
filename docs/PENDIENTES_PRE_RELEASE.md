@@ -112,3 +112,9 @@ Ejecuta estos 6 pasos en **Windows Sandbox** (archivo `.wsb` con carpeta mapeada
 - [ ] Publicar en `models.usefovea.app` (R2) el paquete candidato validado (`%LOCALAPPDATA%\memex-dev\models_candidate\models_v140_candidate.json`, `381.75 MiB`: `P5A_INT8_SELECTIVE` + `tokenizer_pruned.json` `64.5k` + `vision_model_fp16.onnx` + `PP-OCRv6 Small`, ver [`docs/DIAGNOSTICO_FASE5_SIGLIP.md`](DIAGNOSTICO_FASE5_SIGLIP.md)) y actualizar `default_expected_artifacts()` en `crates/core-indexer/src/model_manager.rs` **solo tras aprobación explícita**.
 - [ ] Ejecutar el protocolo de la Sección 3 en Windows Sandbox limpio, VM sin GPU y PC con NVIDIA/AMD y registrar resultados (capturas, versión de driver y RAM en bandeja).
 - [ ] Evaluar firma de código Authenticode para evitar advertencias de SmartScreen.
+
+---
+
+## 5. Post-`v1.4.0` (mejoras registradas)
+
+- **Propuesta C — Plurales regulares del español en vocabulario SigLIP 2 podado:** incluir plurales frecuentes presentes en el vocabulario `256k` (`carros`, `coches`, etc.) en la siguiente iteración de poda/destilación BPE (ver [`docs/DIAGNOSTICO_FILTRO_CERO_RESULTADOS.md`](DIAGNOSTICO_FILTRO_CERO_RESULTADOS.md)).

@@ -16,14 +16,68 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_SPACE_ID: &str = "siglip2-b-p16-256-fp16-v1";
 const RRF_K: f64 = 60.0;
 const BRANCH_LIMIT: usize = 100;
-const COLLECTION_EXACT_LIMIT: usize = 4_096;
+const EXACT_VECTOR_SCAN_LIMIT: usize = 4_096;
 const COLLECTION_LEX_FALLBACK_LIMIT: usize = 4_096;
 const STRONG_TEXT_VEC_COS: f32 = 0.110;
-const MODERATE_TEXT_VEC_COS: f32 = 0.080;
-const MIN_TEXT_VEC_TAIL_RATIO: f32 = 1.35;
-const TEXT_VEC_REL_RATIO: f32 = 0.80;
+const MODERATE_TEXT_VEC_COS: f32 = 0.090;
+const HYPER_FRAG_STRONG_COS: f32 = 0.115;
+const HYPER_FRAG_MIN_GAP: f32 = 0.055;
+const MODERATE_EXACT_MIN_GAP: f32 = 0.036;
+const MODERATE_EXACT_MIN_RATIO: f32 = 1.50;
+const MODERATE_EXACT_HIGH_COS: f32 = 0.095;
+const MODERATE_EXACT_HIGH_GAP: f32 = 0.022;
+const MODERATE_EXACT_HIGH_RATIO: f32 = 1.28;
+const MODERATE_HNSW_MIN_GAP: f32 = 0.020;
+const MODERATE_HNSW_MIN_RATIO: f32 = 1.28;
+const TEXT_VEC_STRONG_REL_RATIO: f32 = 0.80;
+const TEXT_VEC_MODERATE_REL_RATIO: f32 = 0.88;
 const MIN_IMG_VEC_COS: f32 = 0.30;
 const IMG_VEC_REL_RATIO: f32 = 0.72;
+
+/// Detects random keyboard mash or heavily fragmented out-of-vocabulary queries
+/// so moderate semantic thresholds stay open for real whole words without letting
+/// random subtoken sequences leak visual noise.
+pub fn is_hyper_fragmented_query(query_text: &str, query_tokens: Option<u32>) -> bool {
+    let words: Vec<&str> = query_text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    let alpha_chars: usize = words
+        .iter()
+        .map(|w| w.chars().filter(|c| c.is_alphabetic()).count())
+        .sum();
+    if alpha_chars < 5 {
+        return false;
+    }
+    let has_vowel = |w: &str| {
+        w.chars().any(|c| {
+            matches!(
+                c.to_lowercase().next(),
+                Some('a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ü')
+            )
+        })
+    };
+    let all_consonant_mash = words.iter().all(|w| {
+        let a_len = w.chars().filter(|c| c.is_alphabetic()).count();
+        a_len >= 6 && !has_vowel(w)
+    });
+    if all_consonant_mash {
+        return true;
+    }
+    if let Some(n_toks) = query_tokens {
+        let toks = n_toks as f32;
+        let wc = words.len() as f32;
+        let chars_per_tok = (alpha_chars as f32) / toks.max(1.0);
+        if (toks >= wc * 4.0 && chars_per_tok <= 2.6) || (toks >= wc * 3.0 && chars_per_tok <= 1.85)
+        {
+            return true;
+        }
+    }
+    false
+}
 
 fn is_common_stopword(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
@@ -218,6 +272,7 @@ fn is_unique_constraint(err: &rusqlite::Error) -> bool {
 }
 
 type RawBoardNodeRow = (i64, i64, f64, f64, f64, f64, Option<String>);
+type VectorSearchBatch = (Vec<(i64, f32)>, Option<f32>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchMode {
@@ -1237,33 +1292,104 @@ impl MemexDb {
         Ok(allowed)
     }
 
-    fn exact_vector_search_in_collection(
+    fn count_filtered_embeddings_bounded(
         &self,
-        query_i8: &[i8; EMBEDDING_DIM],
-        collection_id: i64,
-        root_id: Option<i64>,
-        kind: Option<AssetKind>,
-        k: usize,
-    ) -> Result<Vec<(u64, f32)>, DbError> {
+        filter: &SearchFilter,
+        limit_plus_one: usize,
+    ) -> Result<usize, DbError> {
         let mut sql = String::from(
-            "SELECT e.unit_id, e.vec_int8
-             FROM collection_assets ca
-             JOIN assets a ON a.id = ca.asset_id
-             JOIN units u ON u.asset_id = a.id
-             JOIN unit_embeddings e ON e.unit_id = u.id
-             WHERE ca.collection_id = ? AND a.missing_since_ms IS NULL",
+            "SELECT COUNT(*) FROM (
+                SELECT 1
+                FROM units u
+                JOIN assets a ON a.id = u.asset_id
+                JOIN unit_embeddings e ON e.unit_id = u.id
+                WHERE a.missing_since_ms IS NULL",
         );
-        let mut values: Vec<Value> = vec![Value::Integer(collection_id)];
-        if let Some(rid) = root_id {
+        let mut values: Vec<Value> = Vec::with_capacity(3);
+        if let Some(rid) = filter.root_id {
             sql.push_str(" AND a.root_id = ?");
             values.push(Value::Integer(rid));
         }
-        if let Some(kind_val) = kind {
+        if let Some(kind_val) = filter.kind {
+            sql.push_str(" AND a.kind = ?");
+            values.push(Value::Text(kind_to_str(kind_val).to_string()));
+        }
+        sql.push_str(" LIMIT ?)");
+        values.push(Value::Integer(limit_plus_one as i64));
+        let count: i64 = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params_from_iter(values), |r| r.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
+    fn load_filtered_allowed_units(
+        &self,
+        filter: &SearchFilter,
+    ) -> Result<RoaringTreemap, DbError> {
+        let mut sql = String::from(
+            "SELECT u.id
+             FROM units u
+             JOIN assets a ON a.id = u.asset_id
+             WHERE a.missing_since_ms IS NULL",
+        );
+        let mut values: Vec<Value> = Vec::with_capacity(2);
+        if let Some(rid) = filter.root_id {
+            sql.push_str(" AND a.root_id = ?");
+            values.push(Value::Integer(rid));
+        }
+        if let Some(kind_val) = filter.kind {
             sql.push_str(" AND a.kind = ?");
             values.push(Value::Text(kind_to_str(kind_val).to_string()));
         }
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let mut scored: Vec<(u64, f32)> = Vec::new();
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut allowed = RoaringTreemap::new();
+        while let Some(row) = rows.next()? {
+            let uid: i64 = row.get(0)?;
+            if uid >= 0 {
+                allowed.insert(uid as u64);
+            }
+        }
+        Ok(allowed)
+    }
+
+    fn exact_vector_search(
+        &self,
+        query_i8: &[i8; EMBEDDING_DIM],
+        filter: &SearchFilter,
+        k: usize,
+    ) -> Result<VectorSearchBatch, DbError> {
+        let mut sql = String::from("SELECT e.unit_id, e.vec_int8 FROM ");
+        let mut values: Vec<Value> = Vec::with_capacity(3);
+        if let Some(cid) = filter.collection_id {
+            sql.push_str(
+                "collection_assets ca
+                 JOIN assets a ON a.id = ca.asset_id
+                 JOIN units u ON u.asset_id = a.id
+                 JOIN unit_embeddings e ON e.unit_id = u.id
+                 WHERE ca.collection_id = ? AND a.missing_since_ms IS NULL",
+            );
+            values.push(Value::Integer(cid));
+        } else {
+            sql.push_str(
+                "unit_embeddings e
+                 JOIN units u ON u.id = e.unit_id
+                 JOIN assets a ON a.id = u.asset_id
+                 WHERE a.missing_since_ms IS NULL",
+            );
+        }
+        if let Some(rid) = filter.root_id {
+            sql.push_str(" AND a.root_id = ?");
+            values.push(Value::Integer(rid));
+        }
+        if let Some(kind_val) = filter.kind {
+            sql.push_str(" AND a.kind = ?");
+            values.push(Value::Text(kind_to_str(kind_val).to_string()));
+        }
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut scored: Vec<(i64, f32)> = Vec::new();
+        let mut all_cos: Vec<f32> = Vec::new();
         let mut rows = stmt.query(params_from_iter(values))?;
         while let Some(row) = rows.next()? {
             let uid: i64 = row.get(0)?;
@@ -1275,12 +1401,20 @@ impl MemexDb {
                 continue;
             }
             let vec_i8 = blob_to_i8_vec(blob)?;
-            let dist = 1.0 - cosine_i8(query_i8, &vec_i8);
-            scored.push((uid as u64, dist));
+            let cos = cosine_i8(query_i8, &vec_i8);
+            scored.push((uid, cos));
+            all_cos.push(cos);
         }
-        scored.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let exact_median = if all_cos.is_empty() {
+            None
+        } else {
+            let mid = all_cos.len() / 2;
+            all_cos.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            Some(all_cos[mid])
+        };
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         scored.truncate(k);
-        Ok(scored)
+        Ok((scored, exact_median))
     }
 
     fn lexical_search_in_allowed(
@@ -1416,7 +1550,8 @@ impl MemexDb {
         Ok(Vec::new())
     }
 
-    /// Hybrid retrieval: BM25 (`units_fts`) + HNSW (`usearch` mmap+delta) merged via RRF (`k = 60`).
+    /// Hybrid retrieval: BM25 (`units_fts`) + exact zero-copy `int8` scan (<= 4,096 candidates)
+    /// or HNSW (`usearch` mmap+delta) merged via RRF (`k = 60`).
     pub fn search_hybrid(
         &self,
         query_text: &str,
@@ -1424,7 +1559,32 @@ impl MemexDb {
         filter: &SearchFilter,
         limit: usize,
     ) -> Result<Vec<SearchHit>, DbError> {
-        self.search_with_mode(query_text, query_vec_i8, SearchMode::Hybrid, filter, limit)
+        self.search_with_mode_and_tokens(
+            query_text,
+            query_vec_i8,
+            None,
+            SearchMode::Hybrid,
+            filter,
+            limit,
+        )
+    }
+
+    pub fn search_hybrid_with_query_tokens(
+        &self,
+        query_text: &str,
+        query_vec_i8: Option<&[i8; EMBEDDING_DIM]>,
+        query_tokens: Option<u32>,
+        filter: &SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, DbError> {
+        self.search_with_mode_and_tokens(
+            query_text,
+            query_vec_i8,
+            query_tokens,
+            SearchMode::Hybrid,
+            filter,
+            limit,
+        )
     }
 
     /// Retrieval supporting hybrid (RRF), lexical-only (`units_fts`), or visual/semantic-only mode.
@@ -1432,6 +1592,18 @@ impl MemexDb {
         &self,
         query_text: &str,
         query_vec_i8: Option<&[i8; EMBEDDING_DIM]>,
+        mode: SearchMode,
+        filter: &SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, DbError> {
+        self.search_with_mode_and_tokens(query_text, query_vec_i8, None, mode, filter, limit)
+    }
+
+    pub fn search_with_mode_and_tokens(
+        &self,
+        query_text: &str,
+        query_vec_i8: Option<&[i8; EMBEDDING_DIM]>,
+        query_tokens: Option<u32>,
         mode: SearchMode,
         filter: &SearchFilter,
         limit: usize,
@@ -1463,77 +1635,80 @@ impl MemexDb {
             && (mode == SearchMode::Visual
                 || trimmed_q.is_empty()
                 || trimmed_q.chars().any(|c| c.is_alphabetic()));
-        let raw_vec_hits = if allow_vec {
-            if let Some(qvec) = query_vec_i8 {
-                if let (Some(cid), Some(map)) = (filter.collection_id, allowed.as_ref()) {
-                    if map.len() <= COLLECTION_EXACT_LIMIT as u64 {
-                        self.exact_vector_search_in_collection(
-                            qvec,
-                            cid,
-                            filter.root_id,
-                            filter.kind,
-                            BRANCH_LIMIT,
-                        )?
+
+        let (eligible_vec_hits, exact_median): VectorSearchBatch = if allow_vec
+            && let Some(qvec) = query_vec_i8
+        {
+            if let Some(ref map) = allowed {
+                if map.len() <= EXACT_VECTOR_SCAN_LIMIT as u64 {
+                    self.exact_vector_search(qvec, filter, BRANCH_LIMIT)?
+                } else {
+                    let raw = self.vector_store.search(
+                        qvec,
+                        BRANCH_LIMIT,
+                        Some(&|uid| map.contains(uid)),
+                    )?;
+                    (
+                        raw.into_iter().map(|(u, d)| (u as i64, 1.0 - d)).collect(),
+                        None,
+                    )
+                }
+            } else {
+                let approx_total = self.vector_store.base_len()? + self.vector_store.delta_len()?;
+                if approx_total <= EXACT_VECTOR_SCAN_LIMIT {
+                    self.exact_vector_search(qvec, filter, BRANCH_LIMIT)?
+                } else if filter.root_id.is_some() || filter.kind.is_some() {
+                    let bounded = self
+                        .count_filtered_embeddings_bounded(filter, EXACT_VECTOR_SCAN_LIMIT + 1)?;
+                    if bounded <= EXACT_VECTOR_SCAN_LIMIT {
+                        self.exact_vector_search(qvec, filter, BRANCH_LIMIT)?
                     } else {
-                        self.vector_store.search(
-                            qvec,
-                            BRANCH_LIMIT,
-                            Some(&|uid| map.contains(uid)),
-                        )?
+                        let filt_map = self.load_filtered_allowed_units(filter)?;
+                        if filt_map.is_empty() {
+                            (Vec::new(), None)
+                        } else {
+                            let raw = self.vector_store.search(
+                                qvec,
+                                BRANCH_LIMIT,
+                                Some(&|uid| filt_map.contains(uid)),
+                            )?;
+                            (
+                                raw.into_iter().map(|(u, d)| (u as i64, 1.0 - d)).collect(),
+                                None,
+                            )
+                        }
                     }
                 } else {
-                    self.vector_store.search(qvec, BRANCH_LIMIT, None)?
+                    let raw = self.vector_store.search(qvec, BRANCH_LIMIT, None)?;
+                    let mut filtered = Vec::with_capacity(raw.len());
+                    if !raw.is_empty() {
+                        let mut check_stmt = self.conn.prepare_cached(
+                            "SELECT 1
+                             FROM units u
+                             JOIN assets a ON a.id = u.asset_id
+                             WHERE u.id = ?1 AND a.missing_since_ms IS NULL",
+                        )?;
+                        for (uid_u64, dist) in raw {
+                            let uid = uid_u64 as i64;
+                            let alive: Option<i64> = check_stmt
+                                .query_row(params![uid], |r| r.get(0))
+                                .optional()?;
+                            if alive.is_some() {
+                                filtered.push((uid, 1.0 - dist));
+                            }
+                        }
+                    }
+                    (filtered, None)
                 }
-            } else {
-                Vec::new()
             }
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
-
-        // Pre-filter vector candidates by active root/kind filter so similarity
-        // cutoffs are computed relative to the user's selected tab.
-        let mut eligible_vec_hits: Vec<(i64, f32)> = Vec::with_capacity(raw_vec_hits.len());
-        if !raw_vec_hits.is_empty() {
-            if allowed.is_some() {
-                for (uid_u64, dist) in raw_vec_hits {
-                    eligible_vec_hits.push((uid_u64 as i64, 1.0 - dist));
-                }
-            } else {
-                let mut check_stmt = self.conn.prepare_cached(
-                    "SELECT a.root_id, a.kind
-                     FROM units u
-                     JOIN assets a ON a.id = u.asset_id
-                     WHERE u.id = ?1 AND a.missing_since_ms IS NULL",
-                )?;
-                for (uid_u64, dist) in raw_vec_hits {
-                    let uid = uid_u64 as i64;
-                    let meta: Option<(i64, String)> = check_stmt
-                        .query_row(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
-                        .optional()?;
-                    let Some((rid, kind_s)) = meta else {
-                        continue;
-                    };
-                    if let Some(want_root) = filter.root_id
-                        && rid != want_root
-                    {
-                        continue;
-                    }
-                    if let Some(want_kind) = filter.kind
-                        && str_to_kind(&kind_s) != want_kind
-                    {
-                        continue;
-                    }
-                    let cos_sim = 1.0 - dist;
-                    eligible_vec_hits.push((uid, cos_sim));
-                }
-            }
-        }
 
         // Apply calibrated semantic similarity + statistical contrast filter so
         // keyboard mash / unrelated Spanish or English phrases return 0 vector noise.
         let vec_hits: Vec<(i64, f32)> = if let Some(&(_, best_cos)) = eligible_vec_hits.first() {
-            if query_text.trim().is_empty() {
+            if trimmed_q.is_empty() {
                 if best_cos < MIN_IMG_VEC_COS {
                     Vec::new()
                 } else {
@@ -1545,14 +1720,24 @@ impl MemexDb {
                 }
             } else {
                 let n = eligible_vec_hits.len();
-                let passes_signal = if best_cos >= STRONG_TEXT_VEC_COS {
+                let ref_cos = exact_median.unwrap_or_else(|| eligible_vec_hits[n - 1].1);
+                let gap = best_cos - ref_cos;
+                let ratio = best_cos / ref_cos.max(0.001);
+                let hyper_frag = is_hyper_fragmented_query(trimmed_q, query_tokens);
+
+                let passes_signal = if hyper_frag {
+                    best_cos >= HYPER_FRAG_STRONG_COS && gap >= HYPER_FRAG_MIN_GAP
+                } else if best_cos >= STRONG_TEXT_VEC_COS {
                     true
                 } else if n >= 4 && best_cos >= MODERATE_TEXT_VEC_COS {
-                    // Scale-invariant contrast: compare top score against the median of the
-                    // top-K branch (index n/2, capped at 49). Works identically at 14 or 100k items.
-                    let tail_idx = (n / 2).min(49);
-                    let tail_cos = eligible_vec_hits[tail_idx].1.max(0.001);
-                    (best_cos / tail_cos) >= MIN_TEXT_VEC_TAIL_RATIO
+                    if exact_median.is_some() {
+                        (gap >= MODERATE_EXACT_MIN_GAP && ratio >= MODERATE_EXACT_MIN_RATIO)
+                            || (best_cos >= MODERATE_EXACT_HIGH_COS
+                                && gap >= MODERATE_EXACT_HIGH_GAP
+                                && ratio >= MODERATE_EXACT_HIGH_RATIO)
+                    } else {
+                        gap >= MODERATE_HNSW_MIN_GAP && ratio >= MODERATE_HNSW_MIN_RATIO
+                    }
                 } else {
                     false
                 };
@@ -1560,12 +1745,12 @@ impl MemexDb {
                 if !passes_signal {
                     Vec::new()
                 } else {
-                    let floor = if best_cos >= STRONG_TEXT_VEC_COS {
-                        MODERATE_TEXT_VEC_COS
+                    let (floor, rel_ratio) = if best_cos >= STRONG_TEXT_VEC_COS {
+                        (0.080_f32, TEXT_VEC_STRONG_REL_RATIO)
                     } else {
-                        MODERATE_TEXT_VEC_COS * 0.9
+                        (MODERATE_TEXT_VEC_COS * 0.9, TEXT_VEC_MODERATE_REL_RATIO)
                     };
-                    let cutoff = floor.max(best_cos * TEXT_VEC_REL_RATIO);
+                    let cutoff = floor.max(best_cos * rel_ratio);
                     eligible_vec_hits
                         .into_iter()
                         .filter(|&(_, cos)| cos >= cutoff)
@@ -4195,6 +4380,189 @@ mod tests {
             10,
         )?;
         assert_eq!(synced[0].unit_id, u1);
+        Ok(())
+    }
+
+    #[test]
+    fn exact_scan_recovers_isolated_image_among_pdfs_and_respects_kind_filter()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+
+        // Build a dense cluster of 200 PDF pages near basis[0], far from basis[1].
+        db.bulk_insert_stress_units(root_id, 200, DEFAULT_SPACE_ID, |i| {
+            let mut v = [0i8; EMBEDDING_DIM];
+            v[0] = 120;
+            v[1] = 20;
+            v[(i % 10) + 2] = 15;
+            (
+                format!("docs/pdf_{i}.pdf"),
+                AssetKind::Pdf,
+                format!("physics page {i}"),
+                v,
+            )
+        })?;
+
+        // Insert 1 isolated image strongly aligned with basis[1] + basis[0].
+        let ReconcileOutcome::NeedsIngest { asset_id } =
+            db.reconcile_or_upsert_asset(&AssetInput {
+                root_id,
+                rel_path: "shots/vintage_ads.png".into(),
+                kind: AssetKind::Image,
+                volume_serial: 1,
+                file_id_128: [99u8; 16],
+                size_bytes: 2048,
+                mtime_ns: 999,
+                blake3_hash: [99u8; 32],
+            })?
+        else {
+            panic!("expected NeedsIngest");
+        };
+        let mut img_vec = [0i8; EMBEDDING_DIM];
+        img_vec[0] = 40;
+        img_vec[1] = 120;
+        let img_uid = db.commit_indexed_units(
+            asset_id,
+            Some(1920),
+            Some(1080),
+            None,
+            None,
+            DEFAULT_SPACE_ID,
+            &[CommitUnitInput {
+                unit_index: 0,
+                extracted_text: "pontiac meteor think small".into(),
+                thumb_key: None,
+                vec_int8: Some(img_vec),
+            }],
+        )?[0];
+        let _ = db.rebuild_vector_index()?;
+
+        let mut qvec = [0i8; EMBEDDING_DIM];
+        qvec[1] = 127;
+
+        let all_hits = db.search_hybrid_with_query_tokens(
+            "vintage car",
+            Some(&qvec),
+            Some(2),
+            &SearchFilter::default(),
+            5,
+        )?;
+        assert_eq!(all_hits[0].unit_id, img_uid);
+
+        let img_hits = db.search_hybrid_with_query_tokens(
+            "vintage car",
+            Some(&qvec),
+            Some(2),
+            &SearchFilter {
+                root_id: None,
+                kind: Some(AssetKind::Image),
+                collection_id: None,
+            },
+            5,
+        )?;
+        assert_eq!(img_hits.len(), 1);
+        assert_eq!(img_hits[0].unit_id, img_uid);
+        Ok(())
+    }
+
+    #[test]
+    fn contrast_filter_rescues_valid_moderate_query_and_blocks_hyper_fragmented_gibberish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(!is_hyper_fragmented_query("advertisement", Some(1)));
+        assert!(!is_hyper_fragmented_query("publicidad", Some(1)));
+        assert!(!is_hyper_fragmented_query("encapsulamiento", Some(4)));
+        assert!(is_hyper_fragmented_query("zxqwkjplm", Some(7)));
+        assert!(is_hyper_fragmented_query("asdfghjkl", Some(5)));
+        assert!(is_hyper_fragmented_query("qwrtypsdf", Some(5)));
+        assert!(is_hyper_fragmented_query("blargflorb", Some(4)));
+        assert!(is_hyper_fragmented_query("mnbvcxzkj", Some(6)));
+
+        let tmp = tempdir()?;
+        let db = MemexDb::open(tmp.path())?;
+        let root_id = db.register_root(tmp.path())?;
+
+        // Background distribution: 40 docs with cos ~ 0.060 against qvec (basis[0]=127),
+        // and 1 target doc with cos ~ 0.0985 against qvec (moderate band, gap ~ 0.0385, ratio ~ 1.64).
+        let mut qvec = [0i8; EMBEDDING_DIM];
+        qvec[0] = 127;
+
+        db.bulk_insert_stress_units(root_id, 40, DEFAULT_SPACE_ID, |i| {
+            let mut v = [0i8; EMBEDDING_DIM];
+            v[0] = 8; // cos ~ 8/127 = 0.063
+            v[(i % 100) + 1] = 127;
+            (
+                format!("bg/doc_{i}.png"),
+                AssetKind::Image,
+                String::new(),
+                v,
+            )
+        })?;
+        let ReconcileOutcome::NeedsIngest { asset_id } =
+            db.reconcile_or_upsert_asset(&AssetInput {
+                root_id,
+                rel_path: "target/ad.png".into(),
+                kind: AssetKind::Image,
+                volume_serial: 1,
+                file_id_128: [77u8; 16],
+                size_bytes: 512,
+                mtime_ns: 1,
+                blake3_hash: [77u8; 32],
+            })?
+        else {
+            panic!("expected NeedsIngest");
+        };
+        let mut target_v = [0i8; EMBEDDING_DIM];
+        target_v[0] = 13; // cos ~ 13/127.66 = 0.1018
+        target_v[200] = 127;
+        let target_uid = db.commit_indexed_units(
+            asset_id,
+            Some(640),
+            Some(480),
+            None,
+            None,
+            DEFAULT_SPACE_ID,
+            &[CommitUnitInput {
+                unit_index: 0,
+                extracted_text: String::new(),
+                thumb_key: None,
+                vec_int8: Some(target_v),
+            }],
+        )?[0];
+
+        // Whole real word passes moderate band cleanly.
+        let valid = db.search_hybrid_with_query_tokens(
+            "advertisement",
+            Some(&qvec),
+            Some(1),
+            &SearchFilter::default(),
+            5,
+        )?;
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].unit_id, target_uid);
+
+        // Same exact vector profile with hyper-fragmented gibberish is blocked.
+        let gibberish = db.search_hybrid_with_query_tokens(
+            "zxqwkjplm",
+            Some(&qvec),
+            Some(7),
+            &SearchFilter::default(),
+            5,
+        )?;
+        assert!(gibberish.is_empty());
+
+        // Weak absent query (cos ~ 0.055 < 0.090) returns 0 hits.
+        let mut absent_q = [0i8; EMBEDDING_DIM];
+        absent_q[0] = 7;
+        absent_q[300] = 127;
+        let absent = db.search_hybrid_with_query_tokens(
+            "mujer",
+            Some(&absent_q),
+            Some(1),
+            &SearchFilter::default(),
+            5,
+        )?;
+        assert!(absent.is_empty());
         Ok(())
     }
 }
