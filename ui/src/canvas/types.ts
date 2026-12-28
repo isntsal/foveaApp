@@ -121,7 +121,7 @@ export function resolvePaletteFromCss(): ThemePalette {
     borderStrong: readHex("--border-strong", 0xbfc7ce),
     ink: readHex("--ink", 0x121619),
     inkMuted: readHex("--ink-muted", 0x525c65),
-    accent: readHex("--accent", 0x185e4b),
+    accent: readHex("--accent", 0x14171a),
     isDark: isColorDark(bg),
   };
 }

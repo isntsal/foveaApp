@@ -15,5 +15,5 @@
     stroke-width="2.2"
     stroke-linejoin="round"
   />
-  <circle cx="12" cy="12" r="3.6" fill="var(--accent)" />
+  <circle cx="12" cy="12" r="3.6" fill="currentColor" />
 </svg>

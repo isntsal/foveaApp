@@ -193,7 +193,7 @@
 .add-split-caret {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.28);
+  border-left: 1px solid var(--on-accent-divider);
   padding: 4px 8px;
 }
 
