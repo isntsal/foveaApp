@@ -233,6 +233,8 @@ pub struct WorkerResponseEnvelope {
 pub enum WorkerResponse {
     TextEmbedding {
         vec_int8: Vec<i8>,
+        #[serde(default)]
+        query_tokens: Option<u32>,
     },
     ImageEmbedding {
         vec_int8: Vec<i8>,

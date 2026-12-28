@@ -28,7 +28,7 @@ impl Default for AppSettings {
 }
 
 pub struct QueryVecCache {
-    map: HashMap<String, [i8; 768]>,
+    map: HashMap<String, ([i8; 768], Option<u32>)>,
     order: VecDeque<String>,
 }
 
@@ -47,15 +47,15 @@ impl QueryVecCache {
         self.order.push_back(key.to_string());
     }
 
-    pub fn get(&mut self, key: &str) -> Option<[i8; 768]> {
-        let vec = self.map.get(key).copied()?;
+    pub fn get(&mut self, key: &str) -> Option<([i8; 768], Option<u32>)> {
+        let entry = self.map.get(key).copied()?;
         self.touch(key);
-        Some(vec)
+        Some(entry)
     }
 
-    pub fn insert(&mut self, key: String, vec: [i8; 768]) {
+    pub fn insert(&mut self, key: String, vec: [i8; 768], query_tokens: Option<u32>) {
         if let std::collections::hash_map::Entry::Occupied(mut e) = self.map.entry(key.clone()) {
-            e.insert(vec);
+            e.insert((vec, query_tokens));
             self.touch(&key);
             return;
         }
@@ -65,7 +65,7 @@ impl QueryVecCache {
             self.map.remove(&old);
         }
         self.order.push_back(key.clone());
-        self.map.insert(key, vec);
+        self.map.insert(key, (vec, query_tokens));
     }
 
     pub fn clear(&mut self) {
@@ -329,11 +329,12 @@ mod tests {
         for i in 0..MAX_QUERY_CACHE {
             let mut v = [0i8; 768];
             v[0] = i as i8;
-            cache.insert(format!("q{i}"), v);
+            cache.insert(format!("q{i}"), v, Some(1));
         }
         // Touch q0 so q1 becomes the least recently used entry.
-        assert_eq!(cache.get("q0").unwrap()[0], 0);
-        cache.insert("new".into(), [99i8; 768]);
+        assert_eq!(cache.get("q0").unwrap().0[0], 0);
+        assert_eq!(cache.get("q0").unwrap().1, Some(1));
+        cache.insert("new".into(), [99i8; 768], Some(2));
         assert!(cache.get("q0").is_some());
         assert!(cache.get("q1").is_none());
         assert!(cache.get("new").is_some());

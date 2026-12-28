@@ -189,11 +189,12 @@ impl WorkerState {
         match req {
             WorkerRequest::EmbedText { query } => {
                 let enc = self.ensure_text()?;
-                let f32_vec = enc.encode(&query)?;
+                let (f32_vec, query_tokens) = enc.encode_with_stats(&query)?;
                 let i8_vec = quantize_i8(&f32_vec);
                 Ok((
                     WorkerResponse::TextEmbedding {
                         vec_int8: i8_vec.to_vec(),
+                        query_tokens: Some(query_tokens),
                     },
                     false,
                 ))

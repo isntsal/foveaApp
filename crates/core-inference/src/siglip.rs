@@ -150,8 +150,38 @@ impl SiglipTextEncoder {
         }
     }
 
-    pub fn encode(&mut self, query: &str) -> Result<[f32; EMBEDDING_DIM], InferenceError> {
+    fn count_query_tokens(&self, trimmed_lower: &str) -> u32 {
+        let core = trimmed_lower
+            .strip_prefix("this is a photo of ")
+            .or_else(|| trimmed_lower.strip_prefix("a photo of "))
+            .unwrap_or(trimmed_lower)
+            .trim()
+            .trim_end_matches('.');
+        if core.is_empty() {
+            return 0;
+        }
+        let mut opts = EncodeOptions::default();
+        opts.add_special_tokens = false;
+        let Ok(enc) = self.tokenizer.encode(format!(" {core}"), &opts).wait() else {
+            return 0;
+        };
+        let Some(first) = enc.first() else {
+            return 0;
+        };
+        first
+            .ids()
+            .iter()
+            .map(|&id| id as i64)
+            .filter(|&id| id != self.pad_id && id != self.eos_id && Some(id) != self.bos_id)
+            .count() as u32
+    }
+
+    pub fn encode_with_stats(
+        &mut self,
+        query: &str,
+    ) -> Result<([f32; EMBEDDING_DIM], u32), InferenceError> {
         let trimmed = query.trim().to_lowercase();
+        let query_tokens = self.count_query_tokens(&trimmed);
         // SigLIP 2 text tower was trained with the canonical "this is a photo of {}." prompt
         // template, which substantially improves short zero-shot visual queries in EN & ES.
         let prompt =
@@ -188,7 +218,12 @@ impl SiglipTextEncoder {
         let val = outputs.get(self.output_name.as_str()).ok_or_else(|| {
             InferenceError::Contract(format!("missing output {}", self.output_name))
         })?;
-        extract_unit_embedding(val, self.output_dtype == TensorElementType::Float16)
+        let emb = extract_unit_embedding(val, self.output_dtype == TensorElementType::Float16)?;
+        Ok((emb, query_tokens))
+    }
+
+    pub fn encode(&mut self, query: &str) -> Result<[f32; EMBEDDING_DIM], InferenceError> {
+        Ok(self.encode_with_stats(query)?.0)
     }
 }
 
